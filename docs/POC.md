@@ -33,6 +33,7 @@ Prove the complete 5-step reliability loop (Ingest -> Evaluate -> Gate & Escalat
 
 - Execute Stage 1 deterministic checks before calling the LLM judge.
 - Execute Stage 2 structured judge (Gemini or Demo Evaluator) returning Zod-validated JSON: per-criterion scores, weighted total score, confidence (`0.0` to `1.0`), and concise rationale.
+- Stream live stage-by-stage execution over **Server-Sent Events (`SSE`)** (`/api/runs/[runId]/stream`), emitting per-row transitions across `intake` -> `deterministic` -> `judge` -> `confidence_gate` -> `routed` -> `audit` so the Pipeline Graph animates row packets in real time.
 - Route each evaluated row strictly according to the Fail-Closed Routing Policy (Section 4) and store per-row results, deterministic check details, and routing status in SQLite.
 
 ### W4: Keyboard-First HITL Review Queue
@@ -95,15 +96,22 @@ No failure path ever defaults to `auto_approved`.
 
 ## 6. Definition of Done (Exit Criteria)
 
-- `npm run build` completes with zero TypeScript or Next.js build errors.
-- Vitest test suite passes completely, covering:
-  - CSV/JSONL intake parser and schema validation.
-  - Deterministic pre-check rules.
-  - Fail-closed routing matrix (all 5 routing branches and boundary values around `0.78`).
-  - Agreement Rate and Override Rate calculations.
-  - Append-only `audit_events` invariants (verifying no mutation or deletion of prior events).
-- Both zero-key **Demo Mode** and live **`GEMINI_API_KEY` mode** verified end to end.
-- Full browser verification across all 5 workflows (W1-W5) with zero console errors and zero uncaught page errors.
+Every milestone and final release must satisfy the **4-part Pre-Push Verification Gate** defined in [`docs/REACT_GUARDRAILS.md`](REACT_GUARDRAILS.md) and match the visual architecture in [`docs/DESIGN.md`](DESIGN.md) before any `git push`:
+
+1. **Automated Verification (0 errors):**
+   - `npm test` (Vitest), `npm run typecheck`, `npm run build`, and unused-exports check all pass with 0 errors, covering:
+     - CSV/JSONL intake parser and schema validation.
+     - Deterministic pre-check rules.
+     - Fail-closed routing matrix (all 5 routing branches and boundary values around `0.78`).
+     - SSE stage-by-stage run streaming events.
+     - Agreement Rate and Override Rate calculations.
+     - Append-only `audit_events` invariants (verifying no mutation or deletion of prior events).
+2. **React Reviewer Pass:**
+   - Dedicated read-only React Reviewer pass against [`docs/REACT_GUARDRAILS.md`](REACT_GUARDRAILS.md) returning `Verdict: PASS` with all findings resolved.
+3. **Local Browser Verification:**
+   - Full browser walkthrough across all 5 workflows (`W1`–`W5`) in both zero-key **Demo Mode** and live **`GEMINI_API_KEY` mode**, verifying visual fidelity against [`docs/DESIGN.md`](DESIGN.md), keyboard shortcuts, `prefers-reduced-motion`, zero console errors, zero hydration errors, and zero uncaught page errors.
+4. **User Local Sign-Off:**
+   - Numbered local verification steps provided to and confirmed by the user prior to pushing to GitHub.
 
 ## 7. Phased Build Plan
 
