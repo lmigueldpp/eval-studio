@@ -26,30 +26,46 @@ function HudShell() {
   return (
     <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-[#050505] text-[#EDEDEF]">
       <header className="h-[42px] shrink-0 border-b border-[#1F1F23] bg-[#050505] px-3 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0 font-mono text-[11px] tracking-[0.06em]">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1 font-mono text-[11px] tracking-[0.06em]">
           <h1 className="font-bold tracking-[0.09em] text-[#FFFFFF] shrink-0">EVAL.STUDIO</h1>
-          <span aria-hidden="true" className="text-[#A1A1AA]">/</span>
+          <span aria-hidden="true" className="text-[#A1A1AA] shrink-0">/</span>
           {state.runs.length > 0 ? (
-            <select
-              aria-label="Select active evaluation run"
-              value={state.activeRunId ?? ''}
-              onChange={(e) => void actions.selectRunById(Number(e.target.value))}
-              className="h-[26px] min-w-[168px] pl-2 pr-6 border border-[#2E2E32] bg-[#0A0A0B] hover:border-[#52525B] rounded-[2px] font-mono text-[10px] text-[#EDEDEF] tabular whitespace-nowrap hidden sm:inline-block shrink-0"
-            >
-              {activeRunMissingFromList && state.runDetail && (
-                <option value={state.runDetail.run.id}>RUN-{String(state.runDetail.run.id).padStart(3, '0')} · {loadedRunMode} · v{state.runDetail.rubric.version}</option>
-              )}
-              {state.runs.map((r) => (
-                <option key={r.id} value={r.id}>RUN-{String(r.id).padStart(3, '0')} · {r.mode.toUpperCase()} · v{r.rubricVersion}</option>
-              ))}
-            </select>
+            <div className="relative hidden sm:inline-flex flex-nowrap items-center shrink-0">
+              <select
+                aria-label="Select active evaluation run"
+                value={state.activeRunId ?? ''}
+                onChange={(e) => void actions.selectRunById(Number(e.target.value))}
+                className="appearance-none h-[26px] min-w-[148px] pl-2 pr-6 border border-[#2E2E32] bg-[#0A0A0B] hover:border-[#52525B] rounded-[2px] font-mono text-[10px] leading-none text-[#EDEDEF] tabular whitespace-nowrap"
+              >
+                {activeRunMissingFromList && state.runDetail && (
+                  <option value={state.runDetail.run.id}>RUN-{String(state.runDetail.run.id).padStart(3, '0')} · {loadedRunMode} · v{state.runDetail.rubric.version}</option>
+                )}
+                {state.runs.map((r) => (
+                  <option key={r.id} value={r.id}>RUN-{String(r.id).padStart(3, '0')} · {r.mode.toUpperCase()} · v{r.rubricVersion}</option>
+                ))}
+              </select>
+              <svg aria-hidden="true" viewBox="0 0 10 6" className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-2.5 h-1.5 text-[#A1A1AA]" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M1 1.25 5 4.75 9 1.25" />
+              </svg>
+            </div>
           ) : (
-            <span className="text-[#EDEDEF] tabular hidden sm:inline shrink-0">{runCode} · {loadedRunMode}</span>
+            <span className="text-[#EDEDEF] tabular hidden sm:inline shrink-0 whitespace-nowrap">{runCode} · {loadedRunMode}</span>
           )}
-          <select aria-label="Select active dataset" disabled={state.isRunning} value={state.selectedDatasetId ?? ''} onChange={(e) => actions.setSelectedDatasetId(Number(e.target.value))} className="h-[26px] w-auto min-w-[200px] max-w-[280px] pl-2 pr-6 border border-[#2E2E32] bg-[#0A0A0B] hover:border-[#52525B] rounded-[2px] font-mono text-[10px] text-[#EDEDEF] truncate disabled:opacity-50 disabled:cursor-not-allowed">
-            {state.datasets.length === 0 ? <option value="">0 ROWS · UNSEEDED</option> : state.datasets.map((ds) => <option key={ds.id} value={ds.id}>{ds.name} ({ds.rowCount} ROWS)</option>)}
-          </select>
-          <button type="button" onClick={() => actions.setIntakeOpen(true)} className="h-[26px] px-2 border border-[#2E2E32] bg-[#0A0A0B] hover:border-[#52525B] rounded-[2px] font-mono text-[10px] uppercase tracking-[0.05em] text-[#EDEDEF] shrink-0">+ INTAKE</button>
+          <div className="relative inline-flex flex-nowrap items-center min-w-0 max-w-[280px]">
+            <select
+              aria-label="Select active dataset"
+              disabled={state.isRunning}
+              value={state.selectedDatasetId ?? ''}
+              onChange={(e) => actions.setSelectedDatasetId(Number(e.target.value))}
+              className="appearance-none h-[26px] w-full min-w-0 pl-2 pr-6 border border-[#2E2E32] bg-[#0A0A0B] hover:border-[#52525B] rounded-[2px] font-mono text-[10px] leading-none text-[#EDEDEF] truncate whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {state.datasets.length === 0 ? <option value="">0 ROWS · UNSEEDED</option> : state.datasets.map((ds) => <option key={ds.id} value={ds.id}>{ds.name} ({ds.rowCount} ROWS)</option>)}
+            </select>
+            <svg aria-hidden="true" viewBox="0 0 10 6" className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-2.5 h-1.5 text-[#A1A1AA]" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M1 1.25 5 4.75 9 1.25" />
+            </svg>
+          </div>
+          <button type="button" onClick={() => actions.setIntakeOpen(true)} className="h-[26px] px-2 border border-[#2E2E32] bg-[#0A0A0B] hover:border-[#52525B] rounded-[2px] font-mono text-[10px] uppercase tracking-[0.05em] text-[#EDEDEF] shrink-0 whitespace-nowrap">+ INTAKE</button>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">

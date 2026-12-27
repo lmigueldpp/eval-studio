@@ -95,6 +95,15 @@ test.describe.serial('Eval Studio E2E Suite', () => {
     await expect(page.getByText('LIVE ROW STREAM (18/18)')).toBeVisible({ timeout: 25_000 });
     await expect(page.getByRole('button', { name: 'RUN EVAL' })).toBeEnabled({ timeout: 10_000 });
 
+    // Header run/dataset <select> controls remain single-line after run completion (no wrapped caret)
+    const runSelectBox = await page.getByLabel('Select active evaluation run').boundingBox();
+    expect(runSelectBox).not.toBeNull();
+    expect(runSelectBox!.height).toBeLessThanOrEqual(36);
+
+    const datasetSelectBox = await page.getByLabel('Select active dataset').boundingBox();
+    expect(datasetSelectBox).not.toBeNull();
+    expect(datasetSelectBox!.height).toBeLessThanOrEqual(36);
+
     // Verify all 18 seeded rows are rendered in Live Row Stream
     const streamRows = page.locator('aside[aria-label="Live row stream"] button[data-selected]');
     await expect(streamRows).toHaveCount(18);
@@ -159,6 +168,7 @@ test.describe.serial('Eval Studio E2E Suite', () => {
     const errors = trackBrowserErrors(page);
 
     await page.goto('/');
+    await page.waitForLoadState('networkidle');
 
     // Open Command Palette via Ctrl+K
     await page.keyboard.press('Control+k');
@@ -219,20 +229,55 @@ test.describe.serial('Eval Studio E2E Suite', () => {
     await nav.getByRole('button', { name: /PIPELINE/i }).click();
     await expect(page.locator('section[aria-label="Spatial evaluation pipeline graph"]')).toBeVisible();
 
-    // Resize to 768x900 and verify pipeline stage nodes do not clip negatively off the left edge of the scroll container
-    await page.setViewportSize({ width: 768, height: 900 });
-    const scrollContainer = page.locator('section[aria-label="Spatial evaluation pipeline graph"] div.dot-grid-bg');
-    await expect(scrollContainer).toBeVisible();
+    // Resize across narrow tablet viewports (834x812 and 768x900) and verify layout integrity:
+    // - header run/dataset <select> controls remain single-line (no wrapped caret) and do not collide with mode controls
+    // - pipeline stage nodes do not clip off the left edge and 05B HITL QUEUE fits strictly inside container bottom edge
+    const runSelect = page.getByLabel('Select active evaluation run');
+    const datasetSelect = page.getByLabel('Select active dataset');
+    await expect(runSelect).toBeVisible();
+    await expect(runSelect.locator('option:checked')).toContainText(/RUN-\d{3} · DEMO · v\d+/);
 
-    const scrollBox = await scrollContainer.boundingBox();
-    expect(scrollBox).not.toBeNull();
+    for (const viewport of [
+      { width: 834, height: 812 },
+      { width: 768, height: 900 },
+    ]) {
+      await page.setViewportSize(viewport);
 
-    const stageLabels = ['INTAKE', 'DETERM', 'JUDGE', 'AUTO-PASS', 'HITL QUEUE', 'GOLD DATASET'];
-    for (const label of stageLabels) {
-      const node = scrollContainer.getByText(label, { exact: true });
-      const nodeBox = await node.boundingBox();
-      expect(nodeBox).not.toBeNull();
-      expect(nodeBox!.x).toBeGreaterThanOrEqual(scrollBox!.x);
+      const runSelectBox = await runSelect.boundingBox();
+      expect(runSelectBox).not.toBeNull();
+      expect(runSelectBox!.height).toBeLessThanOrEqual(36);
+
+      const datasetSelectBox = await datasetSelect.boundingBox();
+      expect(datasetSelectBox).not.toBeNull();
+      expect(datasetSelectBox!.height).toBeLessThanOrEqual(36);
+
+      const intakeBox = await page.getByRole('button', { name: '+ INTAKE' }).boundingBox();
+      const modeBox = await page.getByRole('group', { name: 'Evaluator mode' }).boundingBox();
+      expect(intakeBox).not.toBeNull();
+      expect(modeBox).not.toBeNull();
+      expect(intakeBox!.x + intakeBox!.width).toBeLessThanOrEqual(modeBox!.x);
+
+      const scrollContainer = page.locator('section[aria-label="Spatial evaluation pipeline graph"] div.dot-grid-bg');
+      await expect(scrollContainer).toBeVisible();
+
+      const scrollBox = await scrollContainer.boundingBox();
+      expect(scrollBox).not.toBeNull();
+
+      const stageLabels = ['INTAKE', 'DETERM', 'JUDGE', 'AUTO-PASS', 'HITL QUEUE', 'GOLD DATASET'];
+      for (const label of stageLabels) {
+        const node = scrollContainer.getByText(label, { exact: true });
+        const nodeBox = await node.boundingBox();
+        expect(nodeBox).not.toBeNull();
+        expect(nodeBox!.x).toBeGreaterThanOrEqual(scrollBox!.x);
+      }
+
+      const hitlCardBox = await scrollContainer.getByText('HITL QUEUE', { exact: true }).locator('..').boundingBox();
+      expect(hitlCardBox).not.toBeNull();
+      expect(hitlCardBox!.y + hitlCardBox!.height).toBeLessThan(scrollBox!.y + scrollBox!.height);
+
+      const ledgerBox = await scrollContainer.getByText(/06 IMMUTABLE AUDIT LEDGER/).boundingBox();
+      expect(ledgerBox).not.toBeNull();
+      expect(ledgerBox!.y + ledgerBox!.height).toBeLessThanOrEqual(scrollBox!.y + scrollBox!.height);
     }
 
     errors.assertClean();

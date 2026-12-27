@@ -19,7 +19,7 @@ const STAGE_NODES = [
   { id: 'judge', code: '03', label: 'JUDGE', nx: 0.43, ny: 0.24 },
   { id: 'gate', code: '04', label: 'GATE <0.78', nx: 0.61, ny: 0.24 },
   { id: 'autopass', code: '05A', label: 'AUTO-PASS', nx: 0.79, ny: 0.16 },
-  { id: 'hitl', code: '05B', label: 'HITL QUEUE', nx: 0.61, ny: 0.66 },
+  { id: 'hitl', code: '05B', label: 'HITL QUEUE', nx: 0.61, ny: 0.62 },
   { id: 'gold', code: 'OUT', label: 'GOLD DATASET', nx: 0.92, ny: 0.42 },
 ] as const;
 
@@ -28,15 +28,15 @@ interface EdgeDef { id: string; from: readonly [number, number]; to: readonly [n
 const EDGE_DEFS: readonly EdgeDef[] = [
   { id: 'intake->deterministic', from: [0.08, 0.42], to: [0.25, 0.42], curve: 'horizontal' },
   { id: 'deterministic->judge', from: [0.25, 0.42], to: [0.43, 0.24], curve: 's-curve' },
-  { id: 'deterministic->hitl', from: [0.25, 0.42], to: [0.61, 0.66], curve: 'bypass', dashed: true },
+  { id: 'deterministic->hitl', from: [0.25, 0.42], to: [0.61, 0.62], curve: 'bypass', dashed: true },
   { id: 'judge->gate', from: [0.43, 0.24], to: [0.61, 0.24], curve: 'horizontal' },
   { id: 'gate->autopass', from: [0.61, 0.24], to: [0.79, 0.16], curve: 's-curve' },
   { id: 'autopass->gold', from: [0.79, 0.16], to: [0.92, 0.42], curve: 's-curve' },
   { id: 'autopass->audit', from: [0.79, 0.16], to: [0.79, 0.88], curve: 'vertical', dashed: true },
-  { id: 'gate->hitl', from: [0.61, 0.24], to: [0.61, 0.66], curve: 'vertical', dashed: true },
+  { id: 'gate->hitl', from: [0.61, 0.24], to: [0.61, 0.62], curve: 'vertical', dashed: true },
   { id: 'gate->audit', from: [0.61, 0.24], to: [0.70, 0.88], curve: 'bypass', dashed: true },
-  { id: 'hitl->gold', from: [0.61, 0.66], to: [0.92, 0.42], curve: 's-curve' },
-  { id: 'hitl->audit', from: [0.61, 0.66], to: [0.61, 0.88], curve: 'vertical', dashed: true },
+  { id: 'hitl->gold', from: [0.61, 0.62], to: [0.92, 0.42], curve: 's-curve' },
+  { id: 'hitl->audit', from: [0.61, 0.62], to: [0.61, 0.88], curve: 'vertical', dashed: true },
 ];
 
 function makeCubicEdge(def: EdgeDef, w: number, h: number): CubicBezierEdge {
@@ -146,7 +146,7 @@ export function PipelineGraph() {
   };
 
   return (
-    <section aria-label="Spatial evaluation pipeline graph" className="flex-1 min-w-0 border border-[#1F1F23] bg-[#111113] rounded-[2px] flex flex-col min-h-[320px] lg:min-h-0">
+    <section aria-label="Spatial evaluation pipeline graph" className="flex-1 min-w-0 border border-[#1F1F23] bg-[#111113] rounded-[2px] flex flex-col min-h-[372px] lg:min-h-0">
       <div className="h-[32px] px-3 border-b border-[#1F1F23] bg-[#0A0A0B] flex items-center justify-between shrink-0">
         <span className="font-mono text-[10px] font-semibold tracking-[0.08em] uppercase text-[#A1A1AA]">SPATIAL PIPELINE TOPOLOGY</span>
         <div className="flex items-center gap-2 font-mono text-[10px] tracking-[0.06em] uppercase">
@@ -155,8 +155,8 @@ export function PipelineGraph() {
         </div>
       </div>
 
-      <div className="relative flex-1 min-h-0 dot-grid-bg overflow-x-auto overflow-y-hidden studio-scroll">
-        <div ref={containerRef} className="relative w-full min-w-[780px] h-full min-h-[260px]">
+      <div className="relative flex-1 min-h-[306px] lg:min-h-0 dot-grid-bg overflow-x-auto overflow-y-hidden studio-scroll">
+        <div ref={containerRef} className="relative w-full min-w-[780px] h-full min-h-[300px] lg:min-h-0">
           <canvas ref={canvasRef} aria-hidden="true" className="absolute inset-0 w-full h-full pointer-events-none" />
           {STAGE_NODES.map((node) => {
             const isHot = state.activeStage === node.id || (node.id === 'gate' && state.activeStage === 'confidence_gate');
