@@ -1,0 +1,72 @@
+import { getDb } from '@/lib/db/client';
+import { handleRouteError, parsePositiveIntParam } from '@/lib/studio/http';
+import { subscribeToRunStream } from '@/lib/studio/run-stream';
+
+export const dynamic = 'force-dynamic';
+
+export async function GET(
+  request: Request,
+  context: { params: Promise<{ runId: string }> },
+) {
+  try {
+    const { runId: rawRunId } = await context.params;
+    const runId = parsePositiveIntParam(rawRunId, 'runId');
+    const db = getDb();
+    const encoder = new TextEncoder();
+
+    let unsubscribe = () => {};
+    let closed = false;
+    let cleanup = () => {};
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const closeStream = () => {
+          if (closed) return;
+          closed = true;
+          request.signal.removeEventListener('abort', closeStream);
+          unsubscribe();
+          try {
+            controller.close();
+          } catch {
+            // Stream already closed
+          }
+        };
+        cleanup = closeStream;
+
+        request.signal.addEventListener('abort', closeStream, { once: true });
+
+        unsubscribe = subscribeToRunStream(
+          db,
+          runId,
+          (event) => {
+            if (closed) return;
+            try {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+            } catch {
+              closeStream();
+            }
+          },
+          closeStream,
+        );
+
+        if (request.signal.aborted) {
+          closeStream();
+        }
+      },
+      cancel() {
+        cleanup();
+      },
+    });
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+      },
+    });
+  } catch (err) {
+    return handleRouteError(err);
+  }
+}

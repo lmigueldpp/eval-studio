@@ -22,6 +22,53 @@ interface ExecuteEvalRunOptions {
   apiKey?: string;
   generateContent?: GeminiGenerateContentFn;
   onEvent?: (event: PipelineStageEvent) => void;
+  existingRunId?: number;
+  paceMs?: number;
+}
+
+interface CreatePendingEvalRunOptions {
+  datasetId: number;
+  rubricId: number;
+  mode: EvalMode;
+  modelName?: string;
+}
+
+export function createPendingEvalRun(
+  db: Database.Database,
+  options: CreatePendingEvalRunOptions,
+): { runId: number; totalRows: number; modelName: string } {
+  const dataset = db.prepare(`SELECT id FROM datasets WHERE id = ?`).get(options.datasetId) as { id: number } | undefined;
+  if (!dataset) throw new Error(`Dataset ${options.datasetId} not found`);
+
+  const rawRubric = db.prepare(`SELECT * FROM rubrics WHERE id = ?`).get(options.rubricId);
+  if (!rawRubric) throw new Error(`Rubric ${options.rubricId} not found`);
+  parseRubricRow(rawRubric);
+
+  const countRow = db
+    .prepare(`SELECT COUNT(*) AS count FROM dataset_rows WHERE dataset_id = ?`)
+    .get(options.datasetId) as { count: number };
+  if (countRow.count === 0) throw new Error(`Dataset ${options.datasetId} has no rows to evaluate`);
+
+  const modelName = options.modelName ?? (options.mode === 'demo' ? 'demo-evaluator-v1' : 'gemini-2.5-flash');
+  const runId = db.transaction(() => {
+    const info = db
+      .prepare(
+        `INSERT INTO eval_runs (dataset_id, rubric_id, mode, model_name, status, total_rows, passed_count, escalated_count)
+         VALUES (?, ?, ?, ?, 'running', ?, 0, 0)`,
+      )
+      .run(options.datasetId, options.rubricId, options.mode, modelName, countRow.count);
+    const createdRunId = Number(info.lastInsertRowid);
+    db.prepare(
+      `INSERT INTO audit_events (run_id, result_id, row_id, actor_type, event_type, previous_status, new_status, payload_json)
+       VALUES (?, NULL, NULL, 'system', 'run_started', NULL, 'running', ?)`,
+    ).run(
+      createdRunId,
+      JSON.stringify({ datasetId: options.datasetId, rubricId: options.rubricId, mode: options.mode, modelName, totalRows: countRow.count }),
+    );
+    return createdRunId;
+  })();
+
+  return { runId, totalRows: countRow.count, modelName };
 }
 
 interface EvalRunRowResult {
@@ -70,26 +117,11 @@ export async function executeEvalRun(
   db: Database.Database,
   options: ExecuteEvalRunOptions,
 ): Promise<EvalRunSummary> {
-  const dataset = db.prepare(`SELECT id FROM datasets WHERE id = ?`).get(options.datasetId) as { id: number } | undefined;
-  if (!dataset) throw new Error(`Dataset ${options.datasetId} not found`);
-
-  const rawRubric = db.prepare(`SELECT * FROM rubrics WHERE id = ?`).get(options.rubricId);
-  if (!rawRubric) throw new Error(`Rubric ${options.rubricId} not found`);
-  const rubric = parseRubricRow(rawRubric);
-
-  const rowRecords = db
-    .prepare(
-      `SELECT id, external_row_id, input_text, context_text, model_output, reference_answer, metadata_json
-       FROM dataset_rows WHERE dataset_id = ? ORDER BY id ASC`,
-    )
-    .all(options.datasetId) as DatasetRowRecord[];
-  if (rowRecords.length === 0) throw new Error(`Dataset ${options.datasetId} has no rows to evaluate`);
-
   const modelName = options.modelName ?? (options.mode === 'demo' ? 'demo-evaluator-v1' : 'gemini-2.5-flash');
-  const insertRun = db.prepare(
-    `INSERT INTO eval_runs (dataset_id, rubric_id, mode, model_name, status, total_rows, passed_count, escalated_count)
-     VALUES (?, ?, ?, ?, 'running', ?, 0, 0)`,
-  );
+  const paceMs =
+    options.paceMs !== undefined && Number.isFinite(options.paceMs)
+      ? Math.min(2000, Math.max(0, Math.trunc(options.paceMs)))
+      : 0;
   const insertAudit = db.prepare(
     `INSERT INTO audit_events (run_id, result_id, row_id, actor_type, event_type, previous_status, new_status, payload_json)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -115,26 +147,19 @@ export async function executeEvalRun(
     }
   };
 
-  const runId = db.transaction(() => {
-    const info = insertRun.run(options.datasetId, options.rubricId, options.mode, modelName, rowRecords.length);
-    const createdRunId = Number(info.lastInsertRowid);
-    insertAudit.run(
-      createdRunId, null, null, 'system', 'run_started', null, 'running',
-      JSON.stringify({ datasetId: options.datasetId, rubricId: options.rubricId, mode: options.mode, modelName, totalRows: rowRecords.length }),
-    );
-    return createdRunId;
-  })();
-
-  emit({
-    type: 'run_started',
-    runId,
-    datasetId: options.datasetId,
-    rubricId: options.rubricId,
-    mode: options.mode,
-    modelName,
-    totalRows: rowRecords.length,
-    timestamp: nowIso(),
-  });
+  let runId: number;
+  if (options.existingRunId !== undefined) {
+    const existing = db.prepare(`SELECT id FROM eval_runs WHERE id = ?`).get(options.existingRunId) as { id: number } | undefined;
+    if (!existing) throw new Error(`Eval run ${options.existingRunId} not found`);
+    runId = existing.id;
+  } else {
+    runId = createPendingEvalRun(db, {
+      datasetId: options.datasetId,
+      rubricId: options.rubricId,
+      mode: options.mode,
+      modelName,
+    }).runId;
+  }
 
   const emitRow = (
     row: EvalRowInput,
@@ -149,6 +174,31 @@ export async function executeEvalRun(
   let needsReviewCount = 0;
 
   try {
+    const dataset = db.prepare(`SELECT id FROM datasets WHERE id = ?`).get(options.datasetId) as { id: number } | undefined;
+    if (!dataset) throw new Error(`Dataset ${options.datasetId} not found`);
+
+    const rawRubric = db.prepare(`SELECT * FROM rubrics WHERE id = ?`).get(options.rubricId);
+    if (!rawRubric) throw new Error(`Rubric ${options.rubricId} not found`);
+    const rubric = parseRubricRow(rawRubric);
+
+    const rowRecords = db
+      .prepare(
+        `SELECT id, external_row_id, input_text, context_text, model_output, reference_answer, metadata_json
+         FROM dataset_rows WHERE dataset_id = ? ORDER BY id ASC`,
+      )
+      .all(options.datasetId) as DatasetRowRecord[];
+    if (rowRecords.length === 0) throw new Error(`Dataset ${options.datasetId} has no rows to evaluate`);
+
+    emit({
+      type: 'run_started',
+      runId,
+      datasetId: options.datasetId,
+      rubricId: options.rubricId,
+      mode: options.mode,
+      modelName,
+      totalRows: rowRecords.length,
+      timestamp: nowIso(),
+    });
     for (const rec of rowRecords) {
       const rowInput: EvalRowInput = {
         id: rec.id,
@@ -217,6 +267,9 @@ export async function executeEvalRun(
       })();
 
       emitRow(rowInput, 'audit', 'completed', { routingStatus: decision.routingStatus });
+      if (paceMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, paceMs));
+      }
 
       if (decision.routingStatus === 'auto_approved') autoApprovedCount++;
       else if (decision.routingStatus === 'auto_rejected') autoRejectedCount++;
