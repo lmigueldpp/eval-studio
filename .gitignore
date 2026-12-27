@@ -22,6 +22,9 @@ next-env.d.ts
 coverage/
 
 # AI / Agent harness & local tooling (never commit or push)
+# Ignore all markdown files except root README.md
+*.md
+!/README.md
 .claude/
 .gemini/
 .cursor/
@@ -30,13 +33,13 @@ coverage/
 .agent/
 .antigravity/
 .mcp.json
-CLAUDE.md
-AGENTS.md
-GEMINI.md
+
+
+
 docs/ui-prototype.html
 *-prototype.html
 *-change.html
 scratch/
-docs/DESIGN.md
-docs/REACT_GUARDRAILS.md
+
+
 evals/
