@@ -96,7 +96,7 @@ No failure path ever defaults to `auto_approved`.
 
 ## 6. Definition of Done (Exit Criteria)
 
-Every milestone and final release must satisfy the **4-part Pre-Push Verification Gate** defined in [`docs/REACT_GUARDRAILS.md`](REACT_GUARDRAILS.md) and match the visual architecture in [`docs/DESIGN.md`](DESIGN.md) before any `git push`:
+Every milestone and final release must satisfy the Pre-Push Verification Gate before any `git push`.
 
 1. **Automated Verification (0 errors):**
    - `npm test` (Vitest), `npm run typecheck`, `npm run build`, and unused-exports check all pass with 0 errors, covering:

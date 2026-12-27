@@ -37,3 +37,6 @@ docs/ui-prototype.html
 *-prototype.html
 *-change.html
 scratch/
+docs/DESIGN.md
+docs/REACT_GUARDRAILS.md
+evals/

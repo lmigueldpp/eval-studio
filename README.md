@@ -9,8 +9,6 @@ A Human-in-the-Loop Data & Eval Studio combining deterministic checks, structure
 - [Product & Architecture Memo](docs/MEMO.md)
 - [POC Specification & Exit Criteria](docs/POC.md)
 - [What This Will Not Be (Non-Goals)](docs/NON_GOALS.md)
-- [Design System & Visual Architecture](docs/DESIGN.md)
-- [React 19 Guardrails & Pre-Push Quality Gate](docs/REACT_GUARDRAILS.md)
 
 ## Planned Stack
 
