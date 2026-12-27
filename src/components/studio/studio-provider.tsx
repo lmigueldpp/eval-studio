@@ -1,17 +1,21 @@
 'use client';
 
-import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  ApiClientError,
+  apiRequest,
+  createRubricVersion,
   fetchDatasets,
+  fetchRubrics,
   fetchRunDetail,
   fetchRuns,
   seedDefaultDataset,
   startEvalRun,
+  submitHumanReview,
   uploadDataset,
 } from '@/lib/api-client';
 import type { EvalMode, PipelineStageEvent } from '@/lib/eval/types';
 import type {
+  CreateRubricInput,
   RowRangeFilter,
   RowStatusFilter,
   StudioDataset,
@@ -21,6 +25,7 @@ import type {
   StudioRunDetail,
   StudioRunSummary,
   StudioView,
+  SubmitReviewInput,
 } from '@/lib/studio/types';
 
 interface PacketSignal { seq: number; edgeId: string; externalRowId: string; tone: 'pass' | 'esc' | 'fail'; }
@@ -38,12 +43,15 @@ interface StudioContextValue {
   };
   actions: {
     setActiveView: (view: StudioView) => void; setMode: (mode: EvalMode) => void;
-    setSelectedDatasetId: (datasetId: number) => void; selectRun: (runId: number) => Promise<void>;
+    setSelectedDatasetId: (datasetId: number) => void; setSelectedRubricId: (rubricId: number) => void;
+    selectRunById: (runId: number) => Promise<void>;
     selectRow: (rowId: number | null) => void; setStatusFilter: (filter: RowStatusFilter) => void;
     setRangeFilter: (range: RowRangeFilter) => void; toggleStreamCollapsed: () => void;
     setCommandPaletteOpen: (open: boolean) => void; setIntakeOpen: (open: boolean) => void;
-    clearError: () => void; startRun: () => Promise<void>; seedDataset: () => Promise<void>;
+    clearError: () => void; startRun: (overrideRubricId?: number) => Promise<void>; seedDataset: () => Promise<void>;
     submitDatasetUpload: (payload: { name: string; description?: string; format: 'csv' | 'jsonl'; content: string }) => Promise<StudioDataset>;
+    submitReview: (input: SubmitReviewInput) => Promise<StudioResultRow>;
+    createRubric: (input: CreateRubricInput, andRun?: boolean) => Promise<StudioRubric>;
   };
   meta: { activeDataset: StudioDataset | null; activeRubric: StudioRubric | null; selectedRow: StudioResultRow | null; pendingReviewCount: number; };
 }
@@ -77,10 +85,10 @@ function resolveStageEdge(ev: Extract<PipelineStageEvent, { type: 'row_stage' }>
 export function StudioProvider({ initialData, children }: { initialData: StudioInitialData; children: ReactNode }) {
   const [activeView, setActiveView] = useState<StudioView>('pipeline');
   const [datasets, setDatasets] = useState<StudioDataset[]>(initialData.datasets);
-  const [rubrics] = useState<StudioRubric[]>(initialData.rubrics);
+  const [rubrics, setRubrics] = useState<StudioRubric[]>(initialData.rubrics);
   const [runs, setRuns] = useState<StudioRunSummary[]>(initialData.runs);
   const [selectedDatasetId, setSelectedDatasetId] = useState<number | null>(initialData.initialRunDetail?.run.datasetId ?? initialData.datasets[0]?.id ?? null);
-  const [selectedRubricId] = useState<number | null>(initialData.initialRunDetail?.run.rubricId ?? initialData.rubrics[0]?.id ?? null);
+  const [selectedRubricId, setSelectedRubricId] = useState<number | null>(initialData.initialRunDetail?.run.rubricId ?? initialData.rubrics[0]?.id ?? null);
   const [activeRunId, setActiveRunId] = useState<number | null>(initialData.initialRunDetail?.run.id ?? initialData.runs[0]?.id ?? null);
   const [runDetail, setRunDetail] = useState<StudioRunDetail | null>(initialData.initialRunDetail);
   const [mode, setMode] = useState<EvalMode>(initialData.initialRunDetail?.run.mode ?? 'demo');
@@ -99,45 +107,127 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
   const [intakeOpen, setIntakeOpen] = useState(false);
 
   const seqRef = useRef(0);
+  const selectSeqRef = useRef(0);
+  const isRunningRef = useRef(false);
+  const activeRunIdRef = useRef<number | null>(activeRunId);
+  const streamRunIdRef = useRef<number | null>(streamRunId);
   const keyStateRef = useRef({ commandPaletteOpen, intakeOpen });
-  keyStateRef.current = { commandPaletteOpen, intakeOpen };
+
+  useLayoutEffect(() => {
+    keyStateRef.current = { commandPaletteOpen, intakeOpen };
+  }, [commandPaletteOpen, intakeOpen]);
+
+  useLayoutEffect(() => {
+    activeRunIdRef.current = activeRunId;
+  }, [activeRunId]);
+
+  useLayoutEffect(() => {
+    streamRunIdRef.current = streamRunId;
+  }, [streamRunId]);
+
+  const fetchAuthoritativeAuditTotal = useCallback(async (): Promise<number | null> => {
+    const res = await apiRequest<{ events: unknown[]; total?: number }>('/api/audit?limit=1');
+    return typeof res.total === 'number' ? res.total : null;
+  }, []);
 
   const syncAfterRun = useCallback(async (targetRunId: number) => {
     try {
-      const [detail, runsRes, datasetsRes] = await Promise.all([fetchRunDetail(targetRunId), fetchRuns(), fetchDatasets()]);
-      setRunDetail(detail); setActiveRunId(detail.run.id); setRuns(runsRes.runs); setDatasets(datasetsRes.datasets);
-      setSelectedRowId((prev) => (prev !== null && detail.results.some((r) => r.rowId === prev) ? prev : null));
-    } catch (err) { setErrorMessage(err instanceof Error ? err.message : 'Failed to refresh run telemetry'); }
-  }, []);
+      const [detail, runsRes, datasetsRes, auditTotal] = await Promise.all([
+        fetchRunDetail(targetRunId),
+        fetchRuns(),
+        fetchDatasets(),
+        fetchAuthoritativeAuditTotal(),
+      ]);
+      setRuns(runsRes.runs);
+      setDatasets(datasetsRes.datasets);
+      if (auditTotal !== null) setAuditCount(auditTotal);
+      if (activeRunIdRef.current === targetRunId) {
+        setRunDetail(detail);
+        setActiveRunId(detail.run.id);
+        setSelectedRowId((prev) => (prev !== null && detail.results.some((r) => r.rowId === prev) ? prev : null));
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to refresh run telemetry');
+    }
+  }, [fetchAuthoritativeAuditTotal]);
 
   useEffect(() => {
     if (streamRunId === null) return;
+    let closed = false;
+    let errorRetries = 0;
     const es = new EventSource(`/api/runs/${streamRunId}/stream`);
+    es.onopen = () => {
+      errorRetries = 0;
+    };
     es.onmessage = (msg) => {
+      errorRetries = 0;
       let parsed: RunStreamPayload;
       try { parsed = JSON.parse(msg.data) as RunStreamPayload; } catch { return; }
+      const viewingStreamRun = activeRunIdRef.current === streamRunId;
       if (parsed.type === 'run_started') {
-        setLiveStatusMessage(`RUN-${String(parsed.runId).padStart(3, '0')} STREAMING ${parsed.totalRows} ROWS`);
+        if (viewingStreamRun) {
+          setLiveStatusMessage(`RUN-${String(parsed.runId).padStart(3, '0')} STREAMING ${parsed.totalRows} ROWS`);
+        }
       } else if (parsed.type === 'row_stage') {
+        if (parsed.stage === 'audit') setAuditCount((c) => c + 1);
+        if (!viewingStreamRun) return;
         setActiveStage(parsed.stage);
-        if (parsed.stage === 'audit') { setAuditCount((c) => c + 1); setLiveStatusMessage(`${parsed.externalRowId} SETTLED (${parsed.routingStatus ?? parsed.status})`); }
+        if (parsed.stage === 'audit') {
+          setLiveStatusMessage(`${parsed.externalRowId} SETTLED (${parsed.routingStatus ?? parsed.status})`);
+        }
         const resolved = resolveStageEdge(parsed);
         if (resolved.edgeId) {
           const seq = ++seqRef.current;
           setPacketSignals((prev) => [...prev.slice(-28), { seq, edgeId: resolved.edgeId as string, externalRowId: parsed.externalRowId, tone: resolved.tone }]);
         }
       } else if (parsed.type === 'run_completed') {
-        setIsRunning(false); setActiveStage(null); setStreamRunId(null);
-        setLiveStatusMessage(`RUN-${String(parsed.runId).padStart(3, '0')} COMPLETE · ${parsed.passedCount}/${parsed.totalRows} PASS · ${parsed.escalatedCount} ESC`);
-        es.close(); void syncAfterRun(parsed.runId);
-      } else if (parsed.type === 'run_error') {
-        setIsRunning(false); setActiveStage(null); setStreamRunId(null);
-        setErrorMessage(parsed.error); setLiveStatusMessage(`RUN-${String(parsed.runId).padStart(3, '0')} FAILED`);
+        closed = true;
+        isRunningRef.current = false;
+        setIsRunning(false);
+        setStreamRunId(null);
+        streamRunIdRef.current = null;
+        if (viewingStreamRun) {
+          setActiveStage(null);
+          setLiveStatusMessage(`RUN-${String(parsed.runId).padStart(3, '0')} COMPLETE · ${parsed.passedCount}/${parsed.totalRows} PASS · ${parsed.escalatedCount} ESC`);
+        }
         es.close();
+        void syncAfterRun(parsed.runId);
+      } else if (parsed.type === 'run_error') {
+        closed = true;
+        isRunningRef.current = false;
+        setIsRunning(false);
+        setStreamRunId(null);
+        streamRunIdRef.current = null;
+        setErrorMessage(parsed.error);
+        if (viewingStreamRun) {
+          setActiveStage(null);
+          setLiveStatusMessage(`RUN-${String(parsed.runId).padStart(3, '0')} FAILED`);
+        }
+        es.close();
+        void syncAfterRun(parsed.runId);
       }
     };
-    es.onerror = () => { es.close(); setIsRunning(false); setActiveStage(null); setStreamRunId(null); void syncAfterRun(streamRunId); };
-    return () => es.close();
+    es.onerror = () => {
+      if (closed) return;
+      if (es.readyState === EventSource.CONNECTING && errorRetries < 2) {
+        errorRetries += 1;
+        return;
+      }
+      closed = true;
+      es.close();
+      isRunningRef.current = false;
+      setIsRunning(false);
+      setStreamRunId(null);
+      streamRunIdRef.current = null;
+      if (activeRunIdRef.current === streamRunId) {
+        setActiveStage(null);
+      }
+      void syncAfterRun(streamRunId);
+    };
+    return () => {
+      closed = true;
+      es.close();
+    };
   }, [streamRunId, syncAfterRun]);
 
   useEffect(() => {
@@ -159,57 +249,179 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const selectRun = useCallback(async (runId: number) => {
+  const selectRunById = useCallback(async (runId: number) => {
+    const seq = ++selectSeqRef.current;
+    const previousActiveRunId = activeRunIdRef.current;
+    activeRunIdRef.current = runId;
     setErrorMessage(null);
+    if (runId !== streamRunIdRef.current) {
+      setActiveStage(null);
+      setPacketSignals([]);
+    }
     try {
       const detail = await fetchRunDetail(runId);
-      setRunDetail(detail); setActiveRunId(detail.run.id); setSelectedRowId(null);
+      if (seq !== selectSeqRef.current) return;
+      activeRunIdRef.current = detail.run.id;
+      setRunDetail(detail);
+      setActiveRunId(detail.run.id);
+      setSelectedRowId(null);
       setLiveStatusMessage(`RUN-${String(detail.run.id).padStart(3, '0')} LOADED`);
-    } catch (err) { setErrorMessage(err instanceof Error ? err.message : 'Unable to load evaluation run'); }
+    } catch (err) {
+      if (seq !== selectSeqRef.current) return;
+      activeRunIdRef.current = previousActiveRunId;
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to load evaluation run');
+    }
   }, []);
 
   const selectRow = useCallback((rowId: number | null) => setSelectedRowId((prev) => (prev === rowId ? null : rowId)), []);
   const toggleStreamCollapsed = useCallback(() => setStreamCollapsed((prev) => !prev), []);
   const clearError = useCallback(() => setErrorMessage(null), []);
 
-  const startRun = useCallback(async () => {
-    const datasetId = selectedDatasetId ?? datasets[0]?.id, rubricId = selectedRubricId ?? rubrics[0]?.id;
+  const startRun = useCallback(async (overrideRubricId?: number) => {
+    if (isRunningRef.current) return;
+    const datasetId = selectedDatasetId ?? datasets[0]?.id;
+    const rubricId = overrideRubricId ?? selectedRubricId ?? rubrics[0]?.id;
     if (!datasetId || !rubricId) { setErrorMessage('Select or seed a dataset and rubric before running an evaluation.'); return; }
-    setErrorMessage(null); setPacketSignals([]); setIsRunning(true); setLiveStatusMessage(`STARTING ${mode.toUpperCase()} RUN...`);
+    isRunningRef.current = true;
+    selectSeqRef.current += 1;
+    activeRunIdRef.current = null;
+    setErrorMessage(null);
+    setActiveStage(null);
+    setPacketSignals([]);
+    setSelectedRowId(null);
+    setRunDetail(null);
+    setIsRunning(true);
+    setLiveStatusMessage(`STARTING ${mode.toUpperCase()} RUN...`);
     try {
       const { run } = await startEvalRun({ datasetId, rubricId, mode, paceMs: mode === 'demo' ? 85 : 0 });
-      setActiveRunId(run.runId); setStreamRunId(run.runId);
+      const datasetObj = datasets.find((d) => d.id === datasetId);
+      const rubricObj = rubrics.find((r) => r.id === rubricId);
+      activeRunIdRef.current = run.runId;
+      streamRunIdRef.current = run.runId;
+      setActiveRunId(run.runId);
+      if (rubricObj) {
+        setRunDetail({
+          run: {
+            id: run.runId,
+            datasetId,
+            datasetName: datasetObj?.name ?? 'Dataset',
+            rubricId,
+            rubricName: rubricObj.name,
+            rubricVersion: rubricObj.version,
+            mode: run.mode,
+            modelName: run.modelName,
+            status: run.status,
+            totalRows: run.totalRows,
+            passedCount: 0,
+            escalatedCount: 0,
+            createdAt: new Date().toISOString(),
+            completedAt: null,
+          },
+          rubric: rubricObj,
+          metrics: {
+            totalRows: run.totalRows,
+            passedCount: 0,
+            passRate: 0,
+            pendingReviewCount: 0,
+            escalatedCount: 0,
+            escalationRate: 0,
+            autoApprovedCount: 0,
+            autoRejectedCount: 0,
+            humanApprovedCount: 0,
+            humanRejectedCount: 0,
+            reviewedCount: 0,
+            agreementCount: 0,
+            agreementRate: null,
+            overrideCount: 0,
+            overrideRate: null,
+            averageScore: 0,
+            averageConfidence: 0,
+          },
+          results: [],
+        });
+      }
+      setStreamRunId(run.runId);
     } catch (err) {
-      setIsRunning(false); setLiveStatusMessage('RUN FAILED TO START');
-      setErrorMessage(err instanceof ApiClientError ? err.message : 'Failed to start evaluation run');
+      isRunningRef.current = false;
+      setIsRunning(false);
+      setActiveStage(null);
+      setLiveStatusMessage('RUN FAILED TO START');
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to start evaluation run');
     }
   }, [datasets, mode, rubrics, selectedDatasetId, selectedRubricId]);
 
   const seedDataset = useCallback(async () => {
     setErrorMessage(null);
     try {
-      const { datasets: nextDatasets } = await seedDefaultDataset();
+      const [{ datasets: nextDatasets }, rubricsRes, runsRes, auditTotal] = await Promise.all([
+        seedDefaultDataset(),
+        fetchRubrics(),
+        fetchRuns(),
+        fetchAuthoritativeAuditTotal(),
+      ]);
       setDatasets(nextDatasets);
+      setRubrics(rubricsRes.rubrics);
+      setRuns(runsRes.runs);
+      if (auditTotal !== null) setAuditCount(auditTotal);
       if (nextDatasets[0]) setSelectedDatasetId(nextDatasets[0].id);
+      if (rubricsRes.rubrics[0]) setSelectedRubricId((prev) => prev ?? rubricsRes.rubrics[0]?.id ?? null);
       setLiveStatusMessage('18-ROW ENTERPRISE DATASET READY');
     } catch (err) { setErrorMessage(err instanceof Error ? err.message : 'Failed to seed dataset'); }
-  }, []);
+  }, [fetchAuthoritativeAuditTotal]);
 
   const submitDatasetUpload = useCallback(async (payload: { name: string; description?: string; format: 'csv' | 'jsonl'; content: string }) => {
     const { dataset } = await uploadDataset(payload);
-    const { datasets: nextDatasets } = await fetchDatasets();
-    setDatasets(nextDatasets); setSelectedDatasetId(dataset.id); setAuditCount((c) => c + 1);
+    const [{ datasets: nextDatasets }, auditTotal] = await Promise.all([
+      fetchDatasets(),
+      fetchAuthoritativeAuditTotal(),
+    ]);
+    setDatasets(nextDatasets);
+    setSelectedDatasetId(dataset.id);
+    if (auditTotal !== null) setAuditCount(auditTotal);
+    else setAuditCount((c) => c + 1);
     setLiveStatusMessage(`DATASET "${dataset.name.toUpperCase()}" (${dataset.rowCount} ROWS) READY`);
     return dataset;
-  }, []);
+  }, [fetchAuthoritativeAuditTotal]);
+
+  const submitReview = useCallback(async (input: SubmitReviewInput) => {
+    setErrorMessage(null);
+    try {
+      const res = await submitHumanReview(input);
+      await syncAfterRun(res.result.runId);
+      setLiveStatusMessage(`${res.result.externalRowId} REVIEWED (${res.result.routingStatus.toUpperCase()})`);
+      return res.result;
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to submit human review');
+      throw err;
+    }
+  }, [syncAfterRun]);
+
+  const createRubric = useCallback(async (input: CreateRubricInput, andRun = false) => {
+    setErrorMessage(null);
+    const { rubric } = await createRubricVersion(input);
+    const [{ rubrics: nextRubrics }, auditTotal] = await Promise.all([
+      fetchRubrics(),
+      fetchAuthoritativeAuditTotal(),
+    ]);
+    setRubrics(nextRubrics);
+    setSelectedRubricId(rubric.id);
+    if (auditTotal !== null) setAuditCount(auditTotal);
+    else setAuditCount((c) => c + 1);
+    setLiveStatusMessage(`RUBRIC ${rubric.name.toUpperCase()} V${rubric.version} SAVED`);
+    if (andRun) {
+      setActiveView('pipeline');
+      await startRun(rubric.id);
+    }
+    return rubric;
+  }, [fetchAuthoritativeAuditTotal, startRun]);
 
   const state = useMemo(() => ({
     activeView, datasets, rubrics, runs, selectedDatasetId, selectedRubricId, activeRunId, runDetail, mode, selectedRowId, statusFilter, rangeFilter, streamCollapsed, isRunning, liveStatusMessage, activeStage, packetSignals, auditCount, errorMessage, commandPaletteOpen, intakeOpen,
   }), [activeView, datasets, rubrics, runs, selectedDatasetId, selectedRubricId, activeRunId, runDetail, mode, selectedRowId, statusFilter, rangeFilter, streamCollapsed, isRunning, liveStatusMessage, activeStage, packetSignals, auditCount, errorMessage, commandPaletteOpen, intakeOpen]);
 
   const actions = useMemo(() => ({
-    setActiveView, setMode, setSelectedDatasetId, selectRun, selectRow, setStatusFilter, setRangeFilter, toggleStreamCollapsed, setCommandPaletteOpen, setIntakeOpen, clearError, startRun, seedDataset, submitDatasetUpload,
-  }), [selectRun, selectRow, toggleStreamCollapsed, clearError, startRun, seedDataset, submitDatasetUpload]);
+    setActiveView, setMode, setSelectedDatasetId, setSelectedRubricId, selectRunById, selectRow, setStatusFilter, setRangeFilter, toggleStreamCollapsed, setCommandPaletteOpen, setIntakeOpen, clearError, startRun, seedDataset, submitDatasetUpload, submitReview, createRubric,
+  }), [selectRunById, selectRow, toggleStreamCollapsed, clearError, startRun, seedDataset, submitDatasetUpload, submitReview, createRubric]);
 
   const meta = useMemo(() => ({
     activeDataset: datasets.find((d) => d.id === selectedDatasetId) ?? datasets[0] ?? null,

@@ -1,10 +1,13 @@
 'use client';
 
 import type { StudioInitialData, StudioView } from '@/lib/studio/types';
+import { AuditExportView } from './audit-export-view';
 import { BiometricVitals } from './biometric-vitals';
 import { LiveRowStream } from './live-row-stream';
 import { CommandPalette, DatasetIntakeModal } from './overlays';
 import { PipelineGraph } from './pipeline-graph';
+import { ReviewQueueView } from './review-queue-view';
+import { RubricRunsView } from './rubric-runs-view';
 import { StudioProvider, useStudio } from './studio-provider';
 
 const DOCK_VIEWS: ReadonlyArray<{ id: StudioView; code: string; label: string }> = [
@@ -14,103 +17,11 @@ const DOCK_VIEWS: ReadonlyArray<{ id: StudioView; code: string; label: string }>
   { id: 'audit', code: '04', label: 'AUDIT' },
 ];
 
-function SecondaryTelemetrySummary() {
-  const { state, actions, meta } = useStudio();
-  const metrics = state.runDetail?.metrics;
-  const escalatedRows = state.runDetail?.results.filter((r) => r.routingStatus === 'needs_review') ?? [];
-
-  if (state.activeView === 'queue') {
-    return (
-      <section aria-label="HITL queue telemetry summary" className="flex-1 min-h-0 border border-[#1F1F23] bg-[#111113] rounded-[2px] p-4 flex flex-col gap-3 overflow-y-auto studio-scroll">
-        <div className="flex items-center justify-between border-b border-[#1F1F23] pb-2.5">
-          <div>
-            <h2 className="font-mono text-[11px] font-semibold tracking-[0.08em] uppercase text-[#FFFFFF]">02 // HITL REVIEW QUEUE TELEMETRY</h2>
-            <p className="mt-1 text-[12px] text-[#A1A1AA]">Pending escalations awaiting human verdict (interactive triage lands in Milestone 3C).</p>
-          </div>
-          <span className="px-2 py-1 border border-[#2E2E32] bg-[#0A0A0B] rounded-[2px] font-mono text-[11px] text-[#FFFFFF] tabular">{meta.pendingReviewCount} PENDING</span>
-        </div>
-        {escalatedRows.length === 0 ? (
-          <div className="p-6 border border-[#1F1F23] bg-[#0A0A0B] rounded-[2px] font-mono text-[11px] text-[#A1A1AA] text-center">NO PENDING ESCALATIONS IN ACTIVE RUN</div>
-        ) : (
-          <div className="divide-y divide-[#1F1F23] border border-[#1F1F23] bg-[#0A0A0B] rounded-[2px]">
-            {escalatedRows.map((row) => (
-              <div key={row.rowId} className="px-3 py-2 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="font-mono text-[11px] text-[#FFFFFF] tabular">{row.externalRowId} · SCORE {row.totalScore.toFixed(2)} · CONF {row.confidence.toFixed(2)}</div>
-                  <div className="text-[12px] text-[#A1A1AA] truncate">{row.inputText}</div>
-                </div>
-                <button type="button" onClick={() => { actions.selectRow(row.rowId); actions.setActiveView('pipeline'); }} className="px-2 py-1 border border-[#2E2E32] bg-[#18181B] hover:border-[#52525B] rounded-[2px] font-mono text-[9px] uppercase text-[#EDEDEF] shrink-0">VIEW PATH</button>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-    );
-  }
-
-  if (state.activeView === 'rubric') {
-    const rubric = meta.activeRubric;
-    return (
-      <section aria-label="Rubric telemetry summary" className="flex-1 min-h-0 border border-[#1F1F23] bg-[#111113] rounded-[2px] p-4 flex flex-col gap-3 overflow-y-auto studio-scroll">
-        <div className="flex items-center justify-between border-b border-[#1F1F23] pb-2.5">
-          <div>
-            <h2 className="font-mono text-[11px] font-semibold tracking-[0.08em] uppercase text-[#FFFFFF]">03 // RUBRIC &amp; CONFIDENCE GATE TELEMETRY</h2>
-            <p className="mt-1 text-[12px] text-[#A1A1AA]">{rubric ? `${rubric.name} · v${rubric.version} (interactive builder & run comparison land in Milestone 3C)` : 'No rubric configured'}</p>
-          </div>
-          {rubric && <span className="px-2 py-1 border border-[#2E2E32] bg-[#0A0A0B] rounded-[2px] font-mono text-[11px] text-[#FFFFFF] tabular">PASS {rubric.passThreshold.toFixed(2)} · GATE {rubric.confidenceThreshold.toFixed(2)}</span>}
-        </div>
-        {rubric && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {rubric.criteria.map((c) => (
-              <div key={c.key} className="border border-[#1F1F23] bg-[#0A0A0B] rounded-[2px] p-3">
-                <div className="flex items-center justify-between font-mono text-[11px] text-[#FFFFFF]"><span>{c.name}</span><span className="tabular">{Math.round(c.weight * 100)}%</span></div>
-                <p className="mt-1 text-[12px] text-[#A1A1AA]">{c.description}</p>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-    );
-  }
-
-  return (
-    <section aria-label="Audit ledger telemetry summary" className="flex-1 min-h-0 border border-[#1F1F23] bg-[#111113] rounded-[2px] p-4 flex flex-col gap-3 overflow-y-auto studio-scroll">
-      <div className="flex items-center justify-between border-b border-[#1F1F23] pb-2.5">
-        <div>
-          <h2 className="font-mono text-[11px] font-semibold tracking-[0.08em] uppercase text-[#FFFFFF]">04 // IMMUTABLE AUDIT LEDGER TELEMETRY</h2>
-          <p className="mt-1 text-[12px] text-[#A1A1AA]">Append-only SQLite audit log and run history (full explorer &amp; exports land in Milestone 3C).</p>
-        </div>
-        <span className="px-2 py-1 border border-[#2E2E32] bg-[#0A0A0B] rounded-[2px] font-mono text-[11px] text-[#FFFFFF] tabular">{state.auditCount} EVENTS</span>
-      </div>
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        {[
-          ['TOTAL RUNS', String(state.runs.length)],
-          ['ACTIVE PASS RATE', metrics ? `${Math.round(metrics.passRate * 100)}%` : '—'],
-          ['GOLD ROWS', String(meta.activeDataset?.goldCount ?? 0)],
-        ].map(([label, val]) => (
-          <div key={label} className="border border-[#1F1F23] bg-[#0A0A0B] p-3 rounded-[2px]">
-            <div className="font-mono text-[10px] uppercase text-[#A1A1AA]">{label}</div>
-            <div className="mt-1 text-[22px] font-light text-[#FFFFFF] tabular">{val}</div>
-          </div>
-        ))}
-      </div>
-      {state.runs.length > 0 && (
-        <div className="divide-y divide-[#1F1F23] border border-[#1F1F23] bg-[#0A0A0B] rounded-[2px]">
-          {state.runs.slice(0, 8).map((run) => (
-            <button key={run.id} type="button" onClick={() => { void actions.selectRun(run.id); actions.setActiveView('pipeline'); }} className="w-full px-3 py-2 flex items-center justify-between text-left hover:bg-[#18181B] font-mono text-[11px]">
-              <span className="text-[#FFFFFF] tabular">RUN-{String(run.id).padStart(3, '0')} · {run.mode.toUpperCase()} · {run.datasetName}</span>
-              <span className="text-[#A1A1AA] tabular">{run.passedCount}/{run.totalRows} PASS · {run.escalatedCount} ESC</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
-
 function HudShell() {
   const { state, actions, meta } = useStudio();
   const runCode = state.activeRunId ? `RUN-${String(state.activeRunId).padStart(3, '0')}` : 'RUN-000';
+  const loadedRunMode = (state.runDetail?.run.mode ?? state.mode).toUpperCase();
+  const activeRunMissingFromList = state.runDetail !== null && !state.runs.some((r) => r.id === state.runDetail?.run.id);
 
   return (
     <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-[#050505] text-[#EDEDEF]">
@@ -118,8 +29,24 @@ function HudShell() {
         <div className="flex items-center gap-2.5 min-w-0 font-mono text-[11px] tracking-[0.06em]">
           <h1 className="font-bold tracking-[0.09em] text-[#FFFFFF] shrink-0">EVAL.STUDIO</h1>
           <span aria-hidden="true" className="text-[#A1A1AA]">/</span>
-          <span className="text-[#EDEDEF] tabular hidden sm:inline shrink-0">{runCode} · {state.mode.toUpperCase()}</span>
-          <select aria-label="Select active dataset" value={state.selectedDatasetId ?? ''} onChange={(e) => actions.setSelectedDatasetId(Number(e.target.value))} className="h-[26px] w-auto min-w-[220px] max-w-[300px] pl-2 pr-6 border border-[#2E2E32] bg-[#0A0A0B] hover:border-[#52525B] rounded-[2px] font-mono text-[10px] text-[#EDEDEF] truncate">
+          {state.runs.length > 0 ? (
+            <select
+              aria-label="Select active evaluation run"
+              value={state.activeRunId ?? ''}
+              onChange={(e) => void actions.selectRunById(Number(e.target.value))}
+              className="h-[26px] min-w-[168px] pl-2 pr-6 border border-[#2E2E32] bg-[#0A0A0B] hover:border-[#52525B] rounded-[2px] font-mono text-[10px] text-[#EDEDEF] tabular whitespace-nowrap hidden sm:inline-block shrink-0"
+            >
+              {activeRunMissingFromList && state.runDetail && (
+                <option value={state.runDetail.run.id}>RUN-{String(state.runDetail.run.id).padStart(3, '0')} · {loadedRunMode} · v{state.runDetail.rubric.version}</option>
+              )}
+              {state.runs.map((r) => (
+                <option key={r.id} value={r.id}>RUN-{String(r.id).padStart(3, '0')} · {r.mode.toUpperCase()} · v{r.rubricVersion}</option>
+              ))}
+            </select>
+          ) : (
+            <span className="text-[#EDEDEF] tabular hidden sm:inline shrink-0">{runCode} · {loadedRunMode}</span>
+          )}
+          <select aria-label="Select active dataset" disabled={state.isRunning} value={state.selectedDatasetId ?? ''} onChange={(e) => actions.setSelectedDatasetId(Number(e.target.value))} className="h-[26px] w-auto min-w-[200px] max-w-[280px] pl-2 pr-6 border border-[#2E2E32] bg-[#0A0A0B] hover:border-[#52525B] rounded-[2px] font-mono text-[10px] text-[#EDEDEF] truncate disabled:opacity-50 disabled:cursor-not-allowed">
             {state.datasets.length === 0 ? <option value="">0 ROWS · UNSEEDED</option> : state.datasets.map((ds) => <option key={ds.id} value={ds.id}>{ds.name} ({ds.rowCount} ROWS)</option>)}
           </select>
           <button type="button" onClick={() => actions.setIntakeOpen(true)} className="h-[26px] px-2 border border-[#2E2E32] bg-[#0A0A0B] hover:border-[#52525B] rounded-[2px] font-mono text-[10px] uppercase tracking-[0.05em] text-[#EDEDEF] shrink-0">+ INTAKE</button>
@@ -129,7 +56,7 @@ function HudShell() {
           <div aria-live="polite" className="sr-only">{state.liveStatusMessage}</div>
           <div role="group" aria-label="Evaluator mode" className="inline-flex border border-[#2E2E32] bg-[#0A0A0B] rounded-[2px] p-0.5 h-[28px]">
             {(['demo', 'gemini'] as const).map((m) => (
-              <button key={m} type="button" aria-pressed={state.mode === m} onClick={() => actions.setMode(m)} className={`px-2 font-mono text-[10px] uppercase tracking-[0.06em] rounded-[2px] ${state.mode === m ? 'bg-[#18181B] text-[#FFFFFF] border border-[#52525B]' : 'text-[#A1A1AA] hover:text-[#EDEDEF]'}`}>{m}</button>
+              <button key={m} type="button" disabled={state.isRunning} aria-pressed={state.mode === m} onClick={() => actions.setMode(m)} className={`px-2 font-mono text-[10px] uppercase tracking-[0.06em] rounded-[2px] disabled:opacity-50 disabled:cursor-not-allowed ${state.mode === m ? 'bg-[#18181B] text-[#FFFFFF] border border-[#52525B]' : 'text-[#A1A1AA] hover:text-[#EDEDEF]'}`}>{m}</button>
             ))}
           </div>
           <button type="button" onClick={() => actions.setCommandPaletteOpen(true)} aria-label="Open command palette" className="h-[28px] px-2 border border-[#2E2E32] bg-[#0A0A0B] hover:border-[#52525B] rounded-[2px] font-mono text-[10px] text-[#EDEDEF] hidden sm:inline-flex items-center">⌘K</button>
@@ -145,14 +72,15 @@ function HudShell() {
       )}
 
       <main className="flex-1 min-h-0 p-3 flex flex-col gap-3 overflow-y-auto lg:overflow-hidden">
-        {state.activeView === 'pipeline' ? (
+        {state.activeView === 'pipeline' && (
           <>
             <BiometricVitals />
             <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3"><LiveRowStream /><PipelineGraph /></div>
           </>
-        ) : (
-          <SecondaryTelemetrySummary />
         )}
+        {state.activeView === 'queue' && <ReviewQueueView />}
+        {state.activeView === 'rubric' && <RubricRunsView />}
+        {state.activeView === 'audit' && <AuditExportView />}
       </main>
 
       <nav aria-label="Studio views" className="h-[52px] shrink-0 border-t border-[#1F1F23] bg-[#050505] px-3 flex items-center justify-center">

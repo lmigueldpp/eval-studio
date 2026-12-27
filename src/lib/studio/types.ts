@@ -56,3 +56,62 @@ export interface StudioInitialData {
   datasets: StudioDataset[]; rubrics: StudioRubric[]; runs: StudioRunSummary[];
   initialRunDetail: StudioRunDetail | null; auditCount: number;
 }
+
+export interface StudioAuditEvent {
+  id: number;
+  runId: number | null;
+  resultId: number | null;
+  rowId: number | null;
+  externalRowId: string | null;
+  actorType: 'system' | 'judge' | 'human';
+  eventType: string;
+  previousStatus: string | null;
+  newStatus: string | null;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface StudioRunComparison {
+  baseline: Omit<StudioRunSummary, 'metrics'> & { rubric: StudioRubric };
+  candidate: Omit<StudioRunSummary, 'metrics'> & { rubric: StudioRubric };
+  comparison: {
+    baseline: StudioRunMetrics;
+    candidate: StudioRunMetrics;
+    passRateDelta: number;
+    escalationRateDelta: number;
+    agreementRateDelta: number | null;
+    overrideRateDelta: number | null;
+    averageScoreDelta: number;
+    routingShifts: Array<{
+      rowId: number;
+      externalRowId?: string;
+      fromStatus: RoutingStatus;
+      toStatus: RoutingStatus;
+      scoreDelta: number;
+    }>;
+  };
+}
+
+export interface SubmitReviewInput {
+  resultId: number;
+  verdict: Exclude<HumanVerdict, null>;
+  rationale?: string;
+  goldAnswer?: string;
+}
+
+export interface CreateRubricInput {
+  name: string;
+  criteria: RubricCriterion[];
+  passThreshold: number;
+  confidenceThreshold: number;
+  deterministicRules: DeterministicRulesConfig;
+  autoRejectHighConfidence: boolean;
+}
+
+export interface AuditFilterParams {
+  runId?: number;
+  actorType?: 'system' | 'judge' | 'human';
+  eventType?: string;
+  externalRowId?: string;
+  limit?: number;
+}
