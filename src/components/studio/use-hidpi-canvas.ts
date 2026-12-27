@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 
 export type CanvasFrameHandler = (
   ctx: CanvasRenderingContext2D,
@@ -18,8 +18,11 @@ export function useHiDpiCanvas(onFrame: CanvasFrameHandler, onResize?: (width: n
   const resizeRef = useRef(onResize);
   const sizeRef = useRef({ width: 0, height: 0 });
   const reducedRef = useRef(false);
-  frameRef.current = onFrame;
-  resizeRef.current = onResize;
+
+  useLayoutEffect(() => {
+    frameRef.current = onFrame;
+    resizeRef.current = onResize;
+  }, [onFrame, onResize]);
 
   const redrawStatic = useCallback(() => {
     if (!reducedRef.current) return;

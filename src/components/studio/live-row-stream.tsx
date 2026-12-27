@@ -25,7 +25,7 @@ const matchesStatus = (row: StudioResultRow, f: RowStatusFilter): boolean =>
   (f === 'fail' && (isDeterministicFail(row) || row.routingStatus === 'auto_rejected' || row.routingStatus === 'human_rejected'));
 
 const matchesRange = (idx: number, range: RowRangeFilter): boolean =>
-  range === 'all' || (range === '1-10' ? idx < 10 : idx >= 10 && idx < 18);
+  range === 'all' || (range === '1-10' ? idx < 10 : idx >= 10);
 
 export function LiveRowStream() {
   const { state, actions, meta } = useStudio();
@@ -33,6 +33,7 @@ export function LiveRowStream() {
   const threshold = state.runDetail?.rubric.confidenceThreshold ?? meta.activeRubric?.confidenceThreshold ?? 0.78;
   const thresholdPct = Math.round(Math.min(1, Math.max(0, threshold)) * 100);
   const filtered = results.filter((row, idx) => matchesStatus(row, state.statusFilter) && matchesRange(idx, state.rangeFilter));
+  const tailRangeLabel = results.length > 18 ? `11–${results.length}` : '11–18';
 
   if (state.streamCollapsed) {
     return (
@@ -60,7 +61,7 @@ export function LiveRowStream() {
         <div role="group" aria-label="Row range jump" className="flex items-center gap-0.5">
           {(['1-10', '11-18', 'all'] as const).map((range) => (
             <button key={range} type="button" aria-pressed={state.rangeFilter === range} onClick={() => actions.setRangeFilter(range)} className={`px-1.5 py-0.5 rounded-[2px] font-mono text-[9px] uppercase tracking-[0.04em] border tabular ${state.rangeFilter === range ? 'border-[#52525B] bg-[#18181B] text-[#FFFFFF]' : 'border-transparent text-[#A1A1AA] hover:text-[#EDEDEF] hover:border-[#2E2E32]'}`}>
-              {range === '1-10' ? '1–10' : range === '11-18' ? '11–18' : 'ALL'}
+              {range === '1-10' ? '1–10' : range === '11-18' ? tailRangeLabel : 'ALL'}
             </button>
           ))}
         </div>

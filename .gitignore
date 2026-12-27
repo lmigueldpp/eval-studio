@@ -20,6 +20,9 @@ next-env.d.ts
 
 # Testing & coverage
 coverage/
+.tear-failures/
+playwright-report/
+test-results/
 
 # AI / Agent harness & local tooling (never commit or push)
 # Ignore all markdown files except root README.md
@@ -42,4 +45,5 @@ docs/ui-prototype.html
 scratch/
 
 
-evals/
+evals/baseline_*.json
+evals/tmp_*

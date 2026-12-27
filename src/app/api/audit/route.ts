@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { getDb } from '@/lib/db/client';
 import { handleRouteError, jsonOk, parsePositiveIntParam, StudioHttpError } from '@/lib/studio/http';
-import { listAuditEvents } from '@/lib/studio/queries';
+import { countAuditEvents, listAuditEvents } from '@/lib/studio/queries';
 
 export const dynamic = 'force-dynamic';
 
@@ -25,15 +25,18 @@ export async function GET(request: Request) {
       actorType = parsedActor.data;
     }
 
-    const events = listAuditEvents(getDb(), {
+    const filters = {
       runId: rawRunId !== null && rawRunId.trim().length > 0 ? parsePositiveIntParam(rawRunId, 'runId') : undefined,
       actorType,
       eventType: rawEventType ?? undefined,
       externalRowId: rawExternalRowId ?? undefined,
       limit: rawLimit !== null && rawLimit.trim().length > 0 ? parsePositiveIntParam(rawLimit, 'limit') : undefined,
-    });
+    };
+    const db = getDb();
+    const events = listAuditEvents(db, filters);
+    const total = countAuditEvents(db, filters);
 
-    return jsonOk({ events });
+    return jsonOk({ events, total });
   } catch (err) {
     return handleRouteError(err);
   }

@@ -21,6 +21,7 @@ export type IntakeParseResult =
 
 const REQUIRED_FIELDS = ['external_row_id', 'input_text', 'context_text', 'model_output'] as const;
 const ALLOWED_HEADERS = new Set<string>([...REQUIRED_FIELDS, 'reference_answer', 'metadata']);
+export const MAX_DATASET_BYTES = 25 * 1024 * 1024;
 
 const reqStr = (field: string) =>
   z
@@ -35,9 +36,9 @@ const rowSchema = z
     context_text: reqStr('context_text'),
     model_output: reqStr('model_output'),
     reference_answer: z
-      .union([z.string(), z.undefined()])
+      .union([z.string(), z.null(), z.undefined()])
       .optional()
-      .transform((v) => (v !== undefined && v.trim().length > 0 ? v.trim() : undefined)),
+      .transform((v) => (typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined)),
     metadata: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
@@ -89,6 +90,10 @@ function validateRow(
   const errStart = errors.length;
   const metadata = parseMetadata(candidate.metadata, format, rowNumber, errors);
   const input: Record<string, unknown> = { ...candidate };
+  if (format === 'jsonl' && input.model_output === undefined && input.gold_answer !== undefined) {
+    input.model_output = input.gold_answer;
+    delete input.gold_answer;
+  }
   if (metadata !== undefined) input.metadata = metadata;
   else delete input.metadata;
 
@@ -295,5 +300,12 @@ function parseJsonlDataset(rawContent: string): IntakeParseResult {
 }
 
 export function parseDatasetInput(rawContent: string, format: 'csv' | 'jsonl'): IntakeParseResult {
+  if (Buffer.byteLength(rawContent, 'utf8') > MAX_DATASET_BYTES) {
+    return {
+      ok: false,
+      format,
+      errors: [{ rowNumber: 0, message: 'Dataset content exceeds the 25 MB upload limit' }],
+    };
+  }
   return format === 'csv' ? parseCsvDataset(rawContent) : parseJsonlDataset(rawContent);
 }

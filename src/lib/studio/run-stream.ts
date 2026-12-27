@@ -61,11 +61,13 @@ export function startEvalRunAsync(
   const { count } = db.prepare(`SELECT COUNT(*) AS count FROM dataset_rows WHERE dataset_id = ?`).get(options.datasetId) as { count: number };
   if (count === 0) throw new StudioHttpError(400, `Dataset ${options.datasetId} has no rows to evaluate`);
 
+  const channels = getChannels();
+  pruneFinishedChannels(channels);
   const pending = createPendingEvalRun(db, options);
   const channel: RunStreamChannel = {
     runId: pending.runId, events: [], done: false, listeners: new Set(), closeListeners: new Set(),
   };
-  getChannels().set(pending.runId, channel);
+  channels.set(pending.runId, channel);
 
   const broadcast = (event: RunStreamEvent) => {
     channel.events.push(event);
@@ -99,10 +101,26 @@ export function subscribeToRunStream(
   onEvent: (event: RunStreamEvent) => void,
   onClose: () => void,
 ): () => void {
-  const channel = getChannels().get(runId);
+  const channels = getChannels();
+  pruneFinishedChannels(channels);
+  const channel = channels.get(runId);
   if (channel) {
-    for (const event of channel.events) onEvent(event);
-    if (channel.done) { onClose(); return () => {}; }
+    let replayedCleanly = true;
+    try {
+      for (const event of channel.events) {
+        onEvent(event);
+      }
+    } catch {
+      replayedCleanly = false;
+    }
+    if (!replayedCleanly || channel.done) {
+      try {
+        onClose();
+      } catch {
+        // Ignore closed subscriber errors
+      }
+      return () => {};
+    }
     channel.listeners.add(onEvent);
     channel.closeListeners.add(onClose);
     return () => {
@@ -121,18 +139,33 @@ export function subscribeToRunStream(
   } | undefined;
   if (!stored) throw new StudioHttpError(404, `Eval run ${runId} not found`);
 
-  onEvent({
-    type: 'run_started', runId: stored.id, datasetId: stored.dataset_id, rubricId: stored.rubric_id,
-    mode: stored.mode, modelName: stored.model_name, totalRows: stored.total_rows, timestamp: stored.created_at,
-  });
-  if (stored.status === 'completed') {
+  try {
     onEvent({
-      type: 'run_completed', runId: stored.id, totalRows: stored.total_rows,
-      passedCount: stored.passed_count, escalatedCount: stored.escalated_count, timestamp: stored.completed_at ?? stored.created_at,
+      type: 'run_started', runId: stored.id, datasetId: stored.dataset_id, rubricId: stored.rubric_id,
+      mode: stored.mode, modelName: stored.model_name, totalRows: stored.total_rows, timestamp: stored.created_at,
     });
-  } else if (stored.status === 'failed') {
-    onEvent({ type: 'run_error', runId: stored.id, error: 'Evaluation run failed', timestamp: stored.completed_at ?? stored.created_at });
+    if (stored.status === 'completed') {
+      onEvent({
+        type: 'run_completed', runId: stored.id, totalRows: stored.total_rows,
+        passedCount: stored.passed_count, escalatedCount: stored.escalated_count, timestamp: stored.completed_at ?? stored.created_at,
+      });
+    } else if (stored.status === 'failed') {
+      onEvent({ type: 'run_error', runId: stored.id, error: 'Evaluation run failed', timestamp: stored.completed_at ?? stored.created_at });
+    } else if (stored.status === 'running') {
+      onEvent({
+        type: 'run_error',
+        runId: stored.id,
+        error: 'Evaluation run is no longer active in this server process',
+        timestamp: new Date().toISOString(),
+      });
+    }
+  } catch {
+    // Ignore closed subscriber errors during DB fallback replay
   }
-  onClose();
+  try {
+    onClose();
+  } catch {
+    // Ignore closed subscriber errors
+  }
   return () => {};
 }

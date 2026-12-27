@@ -58,7 +58,7 @@ export function submitHumanReview(db: Database.Database, input: unknown) {
     if (verdict === 'approved') {
       db.prepare(
         `UPDATE dataset_rows
-         SET is_gold = 1, gold_answer = COALESCE(gold_answer, model_output), updated_at = ?
+         SET is_gold = 1, gold_answer = model_output, updated_at = ?
          WHERE id = ?`,
       ).run(nowIso, existing.row_id);
     } else if (verdict === 'edited') {
@@ -78,7 +78,7 @@ export function submitHumanReview(db: Database.Database, input: unknown) {
     const counts = db
       .prepare(
         `SELECT
-           COALESCE(SUM(CASE WHEN routing_status IN ('auto_approved', 'human_approved') THEN 1 ELSE 0 END), 0) AS passed_count,
+           COALESCE(SUM(CASE WHEN routing_status = 'auto_approved' OR human_verdict IN ('approved', 'edited') THEN 1 ELSE 0 END), 0) AS passed_count,
            COALESCE(SUM(CASE WHEN routing_status = 'needs_review' OR human_verdict IS NOT NULL THEN 1 ELSE 0 END), 0) AS escalated_count
          FROM eval_results
          WHERE run_id = ?`,
@@ -115,7 +115,7 @@ export function submitHumanReview(db: Database.Database, input: unknown) {
     );
 
     return existing.run_id;
-  })();
+  }).immediate();
 
   const detail = getRunDetail(db, runId);
   const updatedResult = detail.results.find((r) => r.id === resultId);

@@ -33,6 +33,11 @@ export async function GET(
         };
         cleanup = closeStream;
 
+        if (request.signal.aborted) {
+          closeStream();
+          return;
+        }
+
         request.signal.addEventListener('abort', closeStream, { once: true });
 
         unsubscribe = subscribeToRunStream(
@@ -49,7 +54,9 @@ export async function GET(
           closeStream,
         );
 
-        if (request.signal.aborted) {
+        if (closed) {
+          unsubscribe();
+        } else if (request.signal.aborted) {
           closeStream();
         }
       },

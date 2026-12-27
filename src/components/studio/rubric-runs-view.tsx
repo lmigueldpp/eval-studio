@@ -75,25 +75,55 @@ export function RubricRunsView() {
   const [builderError, setBuilderError] = useState<string | null>(null);
   const [builderSuccess, setBuilderSuccess] = useState<string | null>(null);
 
-  const [baselineId, setBaselineId] = useState<number | null>(() => (state.runs.length >= 2 ? (state.runs[1]?.id ?? null) : (state.runs[0]?.id ?? null)));
-  const [candidateId, setCandidateId] = useState<number | null>(() => state.runs[0]?.id ?? null);
+  const comparisonDatasetId = state.selectedDatasetId ?? state.runs[0]?.datasetId ?? null;
+  const comparableRuns = useMemo(
+    () => (comparisonDatasetId !== null ? state.runs.filter((r) => r.datasetId === comparisonDatasetId) : []),
+    [comparisonDatasetId, state.runs],
+  );
+  const comparisonDataset = useMemo(
+    () => state.datasets.find((d) => d.id === comparisonDatasetId) ?? null,
+    [comparisonDatasetId, state.datasets],
+  );
+
+  const [baselineId, setBaselineId] = useState<number | null>(() =>
+    comparableRuns.length >= 2 ? (comparableRuns[1]?.id ?? null) : null,
+  );
+  const [candidateId, setCandidateId] = useState<number | null>(() =>
+    comparableRuns.length >= 2 ? (comparableRuns[0]?.id ?? null) : null,
+  );
   const [comparison, setComparison] = useState<StudioRunComparison | null>(null);
   const [compareLoading, setCompareLoading] = useState(false);
   const [compareError, setCompareError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (state.runs.length === 0) return;
-    setCandidateId((prev) => (prev !== null && state.runs.some((r) => r.id === prev) ? prev : (state.runs[0]?.id ?? null)));
-    setBaselineId((prev) =>
-      prev !== null && state.runs.some((r) => r.id === prev)
-        ? prev
-        : (state.runs[1]?.id ?? state.runs[0]?.id ?? null),
+    if (comparableRuns.length < 2) {
+      setCandidateId(null);
+      setBaselineId(null);
+      return;
+    }
+    setCandidateId((prev) =>
+      prev !== null && comparableRuns.some((r) => r.id === prev) ? prev : (comparableRuns[0]?.id ?? null),
     );
-  }, [state.runs]);
+    setBaselineId((prev) =>
+      prev !== null && comparableRuns.some((r) => r.id === prev)
+        ? prev
+        : (comparableRuns[1]?.id ?? comparableRuns[0]?.id ?? null),
+    );
+  }, [comparableRuns]);
 
   useEffect(() => {
-    if (baselineId === null || candidateId === null) {
+    if (comparableRuns.length < 2 || baselineId === null || candidateId === null) {
       setComparison(null);
+      setCompareError(null);
+      setCompareLoading(false);
+      return;
+    }
+    const baseRun = comparableRuns.find((r) => r.id === baselineId);
+    const candRun = comparableRuns.find((r) => r.id === candidateId);
+    if (!baseRun || !candRun || baseRun.datasetId !== candRun.datasetId) {
+      setComparison(null);
+      setCompareError(null);
+      setCompareLoading(false);
       return;
     }
     const controller = new AbortController();
@@ -112,7 +142,7 @@ export function RubricRunsView() {
         setCompareLoading(false);
       });
     return () => controller.abort();
-  }, [baselineId, candidateId]);
+  }, [baselineId, candidateId, comparableRuns]);
 
   const weightSum = useMemo(() => draft.criteria.reduce((acc, c) => acc + (Number.isFinite(c.weight) ? c.weight : 0), 0), [draft.criteria]);
   const weightsValid = Math.abs(weightSum - 1) <= 0.001 && draft.criteria.every((c) => Number.isFinite(c.weight) && c.weight > 0);
@@ -354,16 +384,16 @@ export function RubricRunsView() {
       <div className="min-h-0 border border-[#1F1F23] bg-[#111113] rounded-[2px] flex flex-col overflow-hidden">
         <div className="min-h-[38px] px-3 py-1.5 border-b border-[#1F1F23] bg-[#0A0A0B] flex flex-wrap items-center justify-between gap-2 shrink-0">
           <h2 className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-[#FFFFFF]">03B // RUN V1 VS RUN V2 COMPARISON</h2>
-          {state.runs.length > 0 && (
+          {comparableRuns.length >= 2 && (
             <div className="flex flex-wrap items-center gap-1.5">
               <select aria-label="Select baseline run" value={baselineId ?? ''} onChange={(e) => setBaselineId(Number(e.target.value))} className="h-[26px] pl-2 pr-5 border border-[#2E2E32] bg-[#050505] rounded-[2px] font-mono text-[10px] text-[#EDEDEF] tabular">
-                {state.runs.map((r) => (
+                {comparableRuns.map((r) => (
                   <option key={r.id} value={r.id}>BASE RUN-{String(r.id).padStart(3, '0')} (v{r.rubricVersion})</option>
                 ))}
               </select>
               <span aria-hidden="true" className="font-mono text-[10px] text-[#A1A1AA]">→</span>
               <select aria-label="Select candidate run" value={candidateId ?? ''} onChange={(e) => setCandidateId(Number(e.target.value))} className="h-[26px] pl-2 pr-5 border border-[#2E2E32] bg-[#050505] rounded-[2px] font-mono text-[10px] text-[#EDEDEF] tabular">
-                {state.runs.map((r) => (
+                {comparableRuns.map((r) => (
                   <option key={r.id} value={r.id}>CAND RUN-{String(r.id).padStart(3, '0')} (v{r.rubricVersion})</option>
                 ))}
               </select>
@@ -376,6 +406,13 @@ export function RubricRunsView() {
             <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-2 border border-[#1F1F23] bg-[#0A0A0B] rounded-[2px]">
               <div className="font-mono text-[11px] uppercase text-[#FFFFFF]">NO RUNS RECORDED YET</div>
               <p className="text-[12px] text-[#A1A1AA]">Run an evaluation from Pipeline or click SAVE &amp; RUN EVAL to compare rubric iterations.</p>
+            </div>
+          ) : comparableRuns.length < 2 ? (
+            <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-2 border border-[#1F1F23] bg-[#0A0A0B] rounded-[2px]">
+              <div className="font-mono text-[11px] uppercase text-[#FFFFFF]">NEED AT LEAST 2 RUNS ON THIS DATASET</div>
+              <p className="text-[12px] text-[#A1A1AA]">
+                {comparisonDataset?.name ?? 'The active dataset'} currently has {comparableRuns.length} run{comparableRuns.length === 1 ? '' : 's'}. Run another evaluation on Pipeline or click SAVE &amp; RUN EVAL to compare rubric iterations.
+              </p>
             </div>
           ) : compareError ? (
             <div role="alert" className="p-3 border border-[#FFFFFF] bg-[#18181B] rounded-[2px] font-mono text-[11px] text-[#FFFFFF]">◆ {compareError}</div>

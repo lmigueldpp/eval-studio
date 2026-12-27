@@ -114,7 +114,7 @@ export const fetchAuditEvents = (filters: AuditFilterParams = {}, signal?: Abort
   if (filters.externalRowId?.trim()) params.set('externalRowId', filters.externalRowId.trim());
   if (filters.limit !== undefined) params.set('limit', String(filters.limit));
   const qs = params.toString();
-  return apiRequest<{ events: StudioAuditEvent[] }>(
+  return apiRequest<{ events: StudioAuditEvent[]; total: number }>(
     qs ? `/api/audit?${qs}` : '/api/audit',
     signal ? { signal } : undefined,
   );
