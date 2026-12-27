@@ -1,0 +1,40 @@
+{
+  "name": "eval-studio-core-eval",
+  "datasets": {
+    "dev": "dev.jsonl",
+    "holdout": "holdout.jsonl",
+    "holdout_lock": "holdout.sha256"
+  },
+  "target": {
+    "type": "command",
+    "cmd": [
+      "node",
+      "node_modules/.cache/eval-studio-eval-target.cjs"
+    ],
+    "cwd": "..",
+    "input_mode": "stdin_case",
+    "output_format": "json",
+    "timeout_ms": 5000
+  },
+  "concurrency": 4,
+  "pass_mode": "all_required",
+  "graders": [
+    {
+      "name": "json_valid",
+      "type": "json_valid",
+      "expected_type": "object",
+      "required": true
+    },
+    {
+      "name": "json_fields",
+      "type": "json_fields",
+      "use_case_expected": true
+    },
+    {
+      "name": "max_latency_ms",
+      "type": "max_latency_ms",
+      "max_ms": 2000,
+      "required": true
+    }
+  ]
+}

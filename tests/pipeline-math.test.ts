@@ -65,6 +65,12 @@ describe('pipeline-math', () => {
     expect(getRowEdgePath({ deterministicPassed: true, judgeRawValid: true, routingStatus: 'auto_rejected' })).toEqual([
       'intake->deterministic', 'deterministic->judge', 'judge->gate', 'gate->audit',
     ]);
+    expect(getRowEdgePath({ deterministicPassed: true, judgeRawValid: false, routingStatus: 'auto_approved' })).toEqual([
+      'intake->deterministic', 'deterministic->judge', 'judge->gate', 'gate->hitl', 'hitl->audit',
+    ]);
+    expect(getRowEdgePath({ deterministicPassed: true, judgeRawValid: false, routingStatus: 'human_approved' })).toEqual([
+      'intake->deterministic', 'deterministic->judge', 'judge->gate', 'gate->hitl', 'hitl->gold', 'hitl->audit',
+    ]);
   });
 });
 

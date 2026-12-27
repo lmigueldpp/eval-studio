@@ -14,6 +14,7 @@ export function createDbClient(dbPath?: string): Database.Database {
 
   const db = new Database(resolvedPath);
   db.pragma('foreign_keys = ON');
+  db.pragma('busy_timeout = 5000');
   if (resolvedPath !== ':memory:') {
     db.pragma('journal_mode = WAL');
   }

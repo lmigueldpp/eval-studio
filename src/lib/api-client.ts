@@ -1,5 +1,16 @@
 import type { EvalMode } from '@/lib/eval/types';
-import type { StudioDataset, StudioRunDetail, StudioRunSummary } from './studio/types';
+import type {
+  AuditFilterParams,
+  CreateRubricInput,
+  StudioAuditEvent,
+  StudioDataset,
+  StudioResultRow,
+  StudioRubric,
+  StudioRunComparison,
+  StudioRunDetail,
+  StudioRunSummary,
+  SubmitReviewInput,
+} from './studio/types';
 
 export class ApiClientError extends Error {
   readonly status: number;
@@ -22,6 +33,9 @@ export async function apiRequest<T>(url: string, init?: RequestInit): Promise<T>
   try {
     response = await fetch(url, { ...init, headers });
   } catch (err) {
+    if ((err instanceof DOMException && err.name === 'AbortError') || init?.signal?.aborted) {
+      throw err;
+    }
     throw new ApiClientError(0, err instanceof Error ? err.message : 'Network request failed');
   }
 
@@ -66,3 +80,53 @@ export const startEvalRun = (payload: {
   apiRequest<{
     run: { runId: number; mode: EvalMode; modelName: string; totalRows: number; status: 'running' };
   }>('/api/runs', { method: 'POST', body: JSON.stringify(payload) });
+
+export const fetchRubrics = () => apiRequest<{ rubrics: StudioRubric[] }>('/api/rubrics');
+
+export const createRubricVersion = (input: CreateRubricInput) =>
+  apiRequest<{ rubric: StudioRubric }>('/api/rubrics', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+
+export const submitHumanReview = (input: SubmitReviewInput) =>
+  apiRequest<{ result: StudioResultRow; metrics: StudioRunDetail['metrics'] }>('/api/reviews', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+
+export const compareEvalRuns = (baselineId: number, candidateId: number, signal?: AbortSignal) => {
+  const params = new URLSearchParams({
+    baselineId: String(baselineId),
+    candidateId: String(candidateId),
+  });
+  return apiRequest<StudioRunComparison>(
+    `/api/runs/compare?${params.toString()}`,
+    signal ? { signal } : undefined,
+  );
+};
+
+export const fetchAuditEvents = (filters: AuditFilterParams = {}, signal?: AbortSignal) => {
+  const params = new URLSearchParams();
+  if (filters.runId !== undefined) params.set('runId', String(filters.runId));
+  if (filters.actorType) params.set('actorType', filters.actorType);
+  if (filters.eventType?.trim()) params.set('eventType', filters.eventType.trim());
+  if (filters.externalRowId?.trim()) params.set('externalRowId', filters.externalRowId.trim());
+  if (filters.limit !== undefined) params.set('limit', String(filters.limit));
+  const qs = params.toString();
+  return apiRequest<{ events: StudioAuditEvent[]; total: number }>(
+    qs ? `/api/audit?${qs}` : '/api/audit',
+    signal ? { signal } : undefined,
+  );
+};
+
+export const getGoldExportUrl = (format: 'jsonl' | 'csv', datasetId?: number): string => {
+  const params = new URLSearchParams({ format });
+  if (datasetId !== undefined) params.set('datasetId', String(datasetId));
+  return `/api/exports/gold?${params.toString()}`;
+};
+
+export const getAuditExportUrl = (runId?: number): string => {
+  if (runId === undefined) return '/api/exports/audit';
+  return `/api/exports/audit?${new URLSearchParams({ runId: String(runId) }).toString()}`;
+};

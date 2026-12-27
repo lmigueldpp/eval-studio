@@ -11,7 +11,7 @@ import { GET as getRunStreamRoute } from '@/app/api/runs/[runId]/stream/route';
 import { GET as compareRunsRoute } from '@/app/api/runs/compare/route';
 import { GET as getRunsRoute, POST as postRunsRoute } from '@/app/api/runs/route';
 import { getDb } from '@/lib/db/client';
-import { createPendingEvalRun, executeEvalRun } from '@/lib/eval/runner';
+import { createPendingEvalRun, executeEvalRun, reconcileOrphanedRuns } from '@/lib/eval/runner';
 import { exportAuditReport, exportGoldDataset } from '@/lib/studio/exports';
 import { StudioHttpError } from '@/lib/studio/http';
 import { createDatasetFromUpload, createRubricVersion, getRunComparison, getRunDetail, listAuditEvents, listDatasets } from '@/lib/studio/queries';
@@ -223,7 +223,16 @@ describe('Milestone 3A: Studio Services, SSE Stream & API Routes', () => {
 
     const auditRes = await getAuditRoute(new Request(`http://localhost/api/audit?runId=${runId}&actorType=human`));
     expect(auditRes.status).toBe(200);
-    expect(((await auditRes.json()) as { events: unknown[] }).events).toHaveLength(1);
+    const auditFilteredJson = (await auditRes.json()) as { events: unknown[]; total: number };
+    expect(auditFilteredJson.events).toHaveLength(1);
+    expect(auditFilteredJson.total).toBe(1);
+
+    const auditLimitedRes = await getAuditRoute(new Request('http://localhost/api/audit?limit=1'));
+    expect(auditLimitedRes.status).toBe(200);
+    const auditLimitedJson = (await auditLimitedRes.json()) as { events: unknown[]; total: number };
+    expect(auditLimitedJson.events).toHaveLength(1);
+    expect(auditLimitedJson.total).toBeGreaterThan(1);
+
     expect((await getAuditRoute(new Request('http://localhost/api/audit?actorType=hacker'))).status).toBe(400);
 
     const goldRes = await exportGoldRoute(new Request(`http://localhost/api/exports/gold?format=csv&datasetId=${seedJson.seeded.datasetId}`));
@@ -237,5 +246,50 @@ describe('Milestone 3A: Studio Services, SSE Stream & API Routes', () => {
     expect((await getRunDetailRoute(new Request('http://localhost/api/runs/999999'), { params: Promise.resolve({ runId: '999999' }) })).status).toBe(404);
     expect((await getRunStreamRoute(new Request('http://localhost/api/runs/999999/stream'), { params: Promise.resolve({ runId: '999999' }) })).status).toBe(404);
     expect((await getRunDetailRoute(new Request('http://localhost/api/runs/bad'), { params: Promise.resolve({ runId: 'bad' }) })).status).toBe(400);
+  });
+
+  it('reconciles orphaned running runs on startup, emits run_error on orphaned DB stream fallback, guards cross-dataset comparisons, and enforces 25 MB intake cap', async () => {
+    const db = getDb();
+    const seeded = seedEnterpriseRag(db);
+    const otherDataset = createDatasetFromUpload(db, {
+      name: 'Other Dataset',
+      format: 'jsonl',
+      content: JSON.stringify({
+        external_row_id: 'OTHER-1',
+        input_text: 'Hello?',
+        context_text: 'World.',
+        model_output: 'Hello world.',
+      }),
+    });
+
+    const runSeeded = await executeEvalRun(db, { datasetId: seeded.datasetId, rubricId: seeded.rubricId, mode: 'demo' });
+    const runOther = await executeEvalRun(db, { datasetId: otherDataset.id, rubricId: seeded.rubricId, mode: 'demo' });
+    const compareDifferentRes = await compareRunsRoute(
+      new Request(`http://localhost/api/runs/compare?baselineId=${runSeeded.runId}&candidateId=${runOther.runId}`),
+    );
+    expect(compareDifferentRes.status).toBe(400);
+
+    const orphaned = createPendingEvalRun(db, { datasetId: otherDataset.id, rubricId: seeded.rubricId, mode: 'demo' });
+    const orphanEvents: RunStreamEvent[] = [];
+    let orphanClosed = false;
+    subscribeToRunStream(db, orphaned.runId, (ev) => orphanEvents.push(ev), () => { orphanClosed = true; });
+    expect(orphanClosed).toBe(true);
+    expect(orphanEvents.map((e) => e.type)).toEqual(['run_started', 'run_error']);
+
+    const reconciled = reconcileOrphanedRuns(db);
+    expect(reconciled).toContain(orphaned.runId);
+    const orphanDetail = getRunDetail(db, orphaned.runId);
+    expect(orphanDetail.run.status).toBe('failed');
+    expect(orphanDetail.run.completedAt).not.toBeNull();
+    expect(listAuditEvents(db, { runId: orphaned.runId, eventType: 'run_failed' })).toHaveLength(1);
+
+    const oversizedRes = await postDatasetsRoute(
+      jsonReq('http://localhost/api/datasets', {
+        name: 'Too Big',
+        format: 'jsonl',
+        content: 'a'.repeat(25 * 1024 * 1024 + 1),
+      }),
+    );
+    expect(oversizedRes.status).toBe(413);
   });
 });

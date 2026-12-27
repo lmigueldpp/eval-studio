@@ -11,7 +11,7 @@ import {
   type HumanVerdict,
   type RoutingStatus,
 } from '@/lib/eval/types';
-import { parseDatasetInput } from '@/lib/intake/parser';
+import { MAX_DATASET_BYTES, parseDatasetInput } from '@/lib/intake/parser';
 import { StudioHttpError } from './http';
 
 const DatasetUploadSchema = z.object({
@@ -133,6 +133,9 @@ export function createDatasetFromUpload(db: Database.Database, input: unknown) {
   if (!parsedBody.success) throw new StudioHttpError(400, 'Invalid dataset upload payload', parsedBody.error.issues);
 
   const { name, description, format, content } = parsedBody.data;
+  if (Buffer.byteLength(content, 'utf8') > MAX_DATASET_BYTES) {
+    throw new StudioHttpError(413, 'Dataset content exceeds the 25 MB upload limit');
+  }
   const parseResult = parseDatasetInput(content, format);
   if (!parseResult.ok) throw new StudioHttpError(400, 'Dataset validation failed', parseResult.errors);
 
@@ -186,7 +189,7 @@ export function createRubricVersion(db: Database.Database, input: unknown): Rubr
     ).run(JSON.stringify({ rubricId, name: data.name, version: nextVersion, passThreshold: data.passThreshold, confidenceThreshold: data.confidenceThreshold, autoRejectHighConfidence: data.autoRejectHighConfidence }));
 
     return db.prepare(`SELECT * FROM rubrics WHERE id = ?`).get(rubricId) as Record<string, unknown> & { created_at: string };
-  })();
+  }).immediate();
 
   return { ...parseRubricRow(createdRow), createdAt: createdRow.created_at };
 }
@@ -246,6 +249,12 @@ export function getRunDetail(db: Database.Database, runId: number) {
 export function getRunComparison(db: Database.Database, baselineRunId: number, candidateRunId: number) {
   const baseline = getRunDetail(db, baselineRunId);
   const candidate = getRunDetail(db, candidateRunId);
+  if (baseline.run.datasetId !== candidate.run.datasetId) {
+    throw new StudioHttpError(
+      400,
+      `Cannot compare runs from different datasets (baseline dataset ${baseline.run.datasetId} vs candidate dataset ${candidate.run.datasetId})`,
+    );
+  }
   return {
     baseline: { ...baseline.run, rubric: baseline.rubric },
     candidate: { ...candidate.run, rubric: candidate.rubric },
@@ -256,19 +265,42 @@ export function getRunComparison(db: Database.Database, baselineRunId: number, c
   };
 }
 
-export function listAuditEvents(
-  db: Database.Database,
-  filters: { runId?: number; actorType?: 'system' | 'judge' | 'human'; eventType?: string; externalRowId?: string; limit?: number } = {},
-) {
+export interface AuditEventFilters {
+  runId?: number;
+  actorType?: 'system' | 'judge' | 'human';
+  eventType?: string;
+  externalRowId?: string;
+  limit?: number;
+}
+
+function buildAuditWhereClause(filters: Omit<AuditEventFilters, 'limit'>) {
   const clauses: string[] = [];
   const params: Array<string | number> = [];
   if (filters.runId !== undefined) { clauses.push('ae.run_id = ?'); params.push(filters.runId); }
   if (filters.actorType !== undefined) { clauses.push('ae.actor_type = ?'); params.push(filters.actorType); }
   if (filters.eventType?.trim()) { clauses.push('ae.event_type = ?'); params.push(filters.eventType.trim()); }
   if (filters.externalRowId?.trim()) { clauses.push('dr.external_row_id = ?'); params.push(filters.externalRowId.trim()); }
-
-  params.push(Math.min(500, Math.max(1, Math.trunc(filters.limit ?? 200))));
   const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  return { whereSql, params };
+}
+
+export function countAuditEvents(
+  db: Database.Database,
+  filters: Omit<AuditEventFilters, 'limit'> = {},
+): number {
+  const { whereSql, params } = buildAuditWhereClause(filters);
+  const row = db.prepare(
+    `SELECT COUNT(*) AS total FROM audit_events ae LEFT JOIN dataset_rows dr ON dr.id = ae.row_id ${whereSql}`,
+  ).get(...params) as { total: number };
+  return row.total;
+}
+
+export function listAuditEvents(
+  db: Database.Database,
+  filters: AuditEventFilters = {},
+) {
+  const { whereSql, params } = buildAuditWhereClause(filters);
+  params.push(Math.min(500, Math.max(1, Math.trunc(filters.limit ?? 200))));
   const rows = db.prepare(
     `SELECT ae.id, ae.run_id, ae.result_id, ae.row_id, dr.external_row_id, ae.actor_type, ae.event_type,
        ae.previous_status, ae.new_status, ae.payload_json, ae.created_at

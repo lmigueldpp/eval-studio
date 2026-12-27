@@ -79,6 +79,12 @@ export function getRowEdgePath(row: {
     path.push('hitl->audit');
     return path;
   }
+  if (!row.judgeRawValid) {
+    const path = ['intake->deterministic', 'deterministic->judge', 'judge->gate', 'gate->hitl'];
+    if (row.routingStatus === 'human_approved') path.push('hitl->gold');
+    path.push('hitl->audit');
+    return path;
+  }
   if (row.routingStatus === 'auto_approved') {
     return ['intake->deterministic', 'deterministic->judge', 'judge->gate', 'gate->autopass', 'autopass->gold', 'autopass->audit'];
   }

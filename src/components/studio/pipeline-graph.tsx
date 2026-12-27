@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import {
   buildBezierLUT,
   easeInOutQuint,
@@ -14,29 +14,29 @@ import { useStudio } from './studio-provider';
 import { useHiDpiCanvas, type CanvasFrameHandler } from './use-hidpi-canvas';
 
 const STAGE_NODES = [
-  { id: 'intake', code: '01', label: 'INTAKE', nx: 0.09, ny: 0.42 },
-  { id: 'deterministic', code: '02', label: 'DETERM', nx: 0.27, ny: 0.42 },
-  { id: 'judge', code: '03', label: 'JUDGE', nx: 0.45, ny: 0.24 },
-  { id: 'gate', code: '04', label: 'GATE <0.78', nx: 0.63, ny: 0.24 },
-  { id: 'autopass', code: '05A', label: 'AUTO-PASS', nx: 0.81, ny: 0.16 },
-  { id: 'hitl', code: '05B', label: 'HITL QUEUE', nx: 0.63, ny: 0.66 },
-  { id: 'gold', code: 'OUT', label: 'GOLD DATASET', nx: 0.91, ny: 0.42 },
+  { id: 'intake', code: '01', label: 'INTAKE', nx: 0.08, ny: 0.42 },
+  { id: 'deterministic', code: '02', label: 'DETERM', nx: 0.25, ny: 0.42 },
+  { id: 'judge', code: '03', label: 'JUDGE', nx: 0.43, ny: 0.24 },
+  { id: 'gate', code: '04', label: 'GATE <0.78', nx: 0.61, ny: 0.24 },
+  { id: 'autopass', code: '05A', label: 'AUTO-PASS', nx: 0.79, ny: 0.16 },
+  { id: 'hitl', code: '05B', label: 'HITL QUEUE', nx: 0.61, ny: 0.62 },
+  { id: 'gold', code: 'OUT', label: 'GOLD DATASET', nx: 0.92, ny: 0.42 },
 ] as const;
 
 interface EdgeDef { id: string; from: readonly [number, number]; to: readonly [number, number]; curve: 'horizontal' | 's-curve' | 'vertical' | 'bypass'; dashed?: boolean; }
 
 const EDGE_DEFS: readonly EdgeDef[] = [
-  { id: 'intake->deterministic', from: [0.09, 0.42], to: [0.27, 0.42], curve: 'horizontal' },
-  { id: 'deterministic->judge', from: [0.27, 0.42], to: [0.45, 0.24], curve: 's-curve' },
-  { id: 'deterministic->hitl', from: [0.27, 0.42], to: [0.63, 0.66], curve: 'bypass', dashed: true },
-  { id: 'judge->gate', from: [0.45, 0.24], to: [0.63, 0.24], curve: 'horizontal' },
-  { id: 'gate->autopass', from: [0.63, 0.24], to: [0.81, 0.16], curve: 's-curve' },
-  { id: 'autopass->gold', from: [0.81, 0.16], to: [0.91, 0.42], curve: 's-curve' },
-  { id: 'autopass->audit', from: [0.81, 0.16], to: [0.81, 0.88], curve: 'vertical', dashed: true },
-  { id: 'gate->hitl', from: [0.63, 0.24], to: [0.63, 0.66], curve: 'vertical', dashed: true },
-  { id: 'gate->audit', from: [0.63, 0.24], to: [0.73, 0.88], curve: 'bypass', dashed: true },
-  { id: 'hitl->gold', from: [0.63, 0.66], to: [0.91, 0.42], curve: 's-curve' },
-  { id: 'hitl->audit', from: [0.63, 0.66], to: [0.63, 0.88], curve: 'vertical', dashed: true },
+  { id: 'intake->deterministic', from: [0.08, 0.42], to: [0.25, 0.42], curve: 'horizontal' },
+  { id: 'deterministic->judge', from: [0.25, 0.42], to: [0.43, 0.24], curve: 's-curve' },
+  { id: 'deterministic->hitl', from: [0.25, 0.42], to: [0.61, 0.62], curve: 'bypass', dashed: true },
+  { id: 'judge->gate', from: [0.43, 0.24], to: [0.61, 0.24], curve: 'horizontal' },
+  { id: 'gate->autopass', from: [0.61, 0.24], to: [0.79, 0.16], curve: 's-curve' },
+  { id: 'autopass->gold', from: [0.79, 0.16], to: [0.92, 0.42], curve: 's-curve' },
+  { id: 'autopass->audit', from: [0.79, 0.16], to: [0.79, 0.88], curve: 'vertical', dashed: true },
+  { id: 'gate->hitl', from: [0.61, 0.24], to: [0.61, 0.62], curve: 'vertical', dashed: true },
+  { id: 'gate->audit', from: [0.61, 0.24], to: [0.70, 0.88], curve: 'bypass', dashed: true },
+  { id: 'hitl->gold', from: [0.61, 0.62], to: [0.92, 0.42], curve: 's-curve' },
+  { id: 'hitl->audit', from: [0.61, 0.62], to: [0.61, 0.88], curve: 'vertical', dashed: true },
 ];
 
 function makeCubicEdge(def: EdgeDef, w: number, h: number): CubicBezierEdge {
@@ -52,19 +52,29 @@ export function PipelineGraph() {
   const lutsRef = useRef<Map<string, { lut: BezierLUT; dashed: boolean }>>(new Map());
   const weightsRef = useRef<Map<string, number>>(new Map());
   const packetsRef = useRef<Array<{ edgeId: string; startMs: number; durationMs: number }>>([]);
-  const lastSeqRef = useRef(0);
+  const lastSeqRef = useRef(state.packetSignals.reduce((max, sig) => (sig.seq > max ? sig.seq : max), 0));
 
   const isolatedEdges = useMemo(() => (meta.selectedRow ? new Set(getRowEdgePath(meta.selectedRow)) : null), [meta.selectedRow]);
   const isolatedRef = useRef<Set<string> | null>(isolatedEdges);
-  isolatedRef.current = isolatedEdges;
+  useLayoutEffect(() => {
+    isolatedRef.current = isolatedEdges;
+  }, [isolatedEdges]);
 
   useEffect(() => {
+    const reducedMotion = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const nowMs = performance.now();
     for (const sig of state.packetSignals) {
       if (sig.seq <= lastSeqRef.current) continue;
       lastSeqRef.current = sig.seq;
-      packetsRef.current.push({ edgeId: sig.edgeId, startMs: performance.now(), durationMs: 520 });
+      if (!reducedMotion) {
+        packetsRef.current.push({ edgeId: sig.edgeId, startMs: nowMs, durationMs: 520 });
+      }
     }
-    if (packetsRef.current.length > 40) packetsRef.current = packetsRef.current.slice(-40);
+    if (reducedMotion) {
+      packetsRef.current = [];
+    } else {
+      packetsRef.current = packetsRef.current.filter((pkt) => nowMs - pkt.startMs <= pkt.durationMs).slice(-40);
+    }
   }, [state.packetSignals]);
 
   const handleResize = useCallback((width: number, height: number) => {
@@ -95,7 +105,10 @@ export function PipelineGraph() {
       ctx.stroke();
     }
     ctx.setLineDash([]);
-    if (reduced) return;
+    if (reduced) {
+      packetsRef.current = [];
+      return;
+    }
 
     const nowMs = performance.now(), alive: typeof packetsRef.current = [];
     for (const pkt of packetsRef.current) {
@@ -123,13 +136,17 @@ export function PipelineGraph() {
 
   const m = state.runDetail?.metrics, detPassCount = state.runDetail?.results.filter((r) => r.deterministicPassed).length ?? 0;
   const threshold = state.runDetail?.rubric.confidenceThreshold ?? meta.activeRubric?.confidenceThreshold ?? 0.78;
+  const runDataset = state.runDetail
+    ? (state.datasets.find((d) => d.id === state.runDetail?.run.datasetId) ?? meta.activeDataset)
+    : meta.activeDataset;
+  const goldCount = runDataset?.goldCount ?? (m?.passedCount ?? 0);
   const stageCounts: Record<string, number> = {
     intake: m?.totalRows ?? 0, deterministic: m?.totalRows ?? 0, judge: detPassCount, gate: detPassCount,
-    autopass: m?.autoApprovedCount ?? 0, hitl: m?.escalatedCount ?? 0, gold: meta.activeDataset?.goldCount ?? (m?.passedCount ?? 0),
+    autopass: m?.autoApprovedCount ?? 0, hitl: m?.escalatedCount ?? 0, gold: goldCount,
   };
 
   return (
-    <section aria-label="Spatial evaluation pipeline graph" className="flex-1 min-w-0 border border-[#1F1F23] bg-[#111113] rounded-[2px] flex flex-col min-h-[320px] lg:min-h-0">
+    <section aria-label="Spatial evaluation pipeline graph" className="flex-1 min-w-0 border border-[#1F1F23] bg-[#111113] rounded-[2px] flex flex-col min-h-[372px] lg:min-h-0">
       <div className="h-[32px] px-3 border-b border-[#1F1F23] bg-[#0A0A0B] flex items-center justify-between shrink-0">
         <span className="font-mono text-[10px] font-semibold tracking-[0.08em] uppercase text-[#A1A1AA]">SPATIAL PIPELINE TOPOLOGY</span>
         <div className="flex items-center gap-2 font-mono text-[10px] tracking-[0.06em] uppercase">
@@ -138,22 +155,24 @@ export function PipelineGraph() {
         </div>
       </div>
 
-      <div ref={containerRef} className="relative flex-1 min-h-0 dot-grid-bg overflow-hidden">
-        <canvas ref={canvasRef} aria-hidden="true" className="absolute inset-0 w-full h-full pointer-events-none" />
-        {STAGE_NODES.map((node) => {
-          const isHot = state.activeStage === node.id || (node.id === 'gate' && state.activeStage === 'confidence_gate');
-          const nodeLabel = node.id === 'gate' ? `GATE <${threshold.toFixed(2)}` : node.label;
-          return (
-            <div key={node.id} style={{ left: `${node.nx * 100}%`, top: `${node.ny * 100}%` }} className={`absolute -translate-x-1/2 -translate-y-1/2 w-[108px] px-2 py-1.5 rounded-[2px] border transition-colors ${isHot ? 'border-[#FFFFFF] bg-[#18181B]' : 'border-[#2E2E32] bg-[#0A0A0B]'}`}>
-              <div className="flex items-center justify-between font-mono text-[9px] tracking-[0.06em] text-[#A1A1AA]">
-                <span>{node.code}</span><span className="text-[#FFFFFF] tabular">{stageCounts[node.id] ?? 0}</span>
+      <div className="relative flex-1 min-h-[306px] lg:min-h-0 dot-grid-bg overflow-x-auto overflow-y-hidden studio-scroll">
+        <div ref={containerRef} className="relative w-full min-w-[780px] h-full min-h-[300px] lg:min-h-0">
+          <canvas ref={canvasRef} aria-hidden="true" className="absolute inset-0 w-full h-full pointer-events-none" />
+          {STAGE_NODES.map((node) => {
+            const isHot = state.activeStage === node.id || (node.id === 'gate' && state.activeStage === 'confidence_gate');
+            const nodeLabel = node.id === 'gate' ? `GATE <${threshold.toFixed(2)}` : node.label;
+            return (
+              <div key={node.id} style={{ left: `${node.nx * 100}%`, top: `${node.ny * 100}%` }} className={`absolute -translate-x-1/2 -translate-y-1/2 w-[96px] px-2 py-1.5 rounded-[2px] border transition-colors ${isHot ? 'border-[#FFFFFF] bg-[#18181B]' : 'border-[#2E2E32] bg-[#0A0A0B]'}`}>
+                <div className="flex items-center justify-between font-mono text-[9px] tracking-[0.06em] text-[#A1A1AA]">
+                  <span>{node.code}</span><span className="text-[#FFFFFF] tabular">{stageCounts[node.id] ?? 0}</span>
+                </div>
+                <div className="mt-0.5 font-mono text-[10px] font-medium tracking-[0.05em] text-[#EDEDEF] truncate">{nodeLabel}</div>
               </div>
-              <div className="mt-0.5 font-mono text-[10px] font-medium tracking-[0.05em] text-[#EDEDEF] truncate">{nodeLabel}</div>
-            </div>
-          );
-        })}
-        <div style={{ top: '88%' }} className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 px-2.5 py-0.5 border border-[#2E2E32] bg-[#050505] rounded-[2px] font-mono text-[9px] tracking-[0.09em] uppercase text-[#EDEDEF] whitespace-nowrap">
-          06 IMMUTABLE AUDIT LEDGER · {state.auditCount} EVENTS
+            );
+          })}
+          <div style={{ top: '88%' }} className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 px-2.5 py-0.5 border border-[#2E2E32] bg-[#050505] rounded-[2px] font-mono text-[9px] tracking-[0.09em] uppercase text-[#EDEDEF] whitespace-nowrap">
+            06 IMMUTABLE AUDIT LEDGER · {state.auditCount} EVENTS
+          </div>
         </div>
       </div>
 
