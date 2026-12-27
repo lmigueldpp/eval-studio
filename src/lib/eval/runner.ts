@@ -1,0 +1,262 @@
+import type Database from 'better-sqlite3';
+import { evaluateWithDemoJudge } from './demo-judge';
+import { runDeterministicChecks } from './deterministic';
+import { evaluateWithGeminiJudge, type GeminiGenerateContentFn } from './gemini-judge';
+import { parseJudgeJsonString } from './judge-schema';
+import { routeEvaluation } from './router';
+import {
+  parseRubricRow,
+  type CriterionScore,
+  type DeterministicCheckResult,
+  type EvalMode,
+  type EvalRowInput,
+  type PipelineStageEvent,
+  type RoutingStatus,
+} from './types';
+
+interface ExecuteEvalRunOptions {
+  datasetId: number;
+  rubricId: number;
+  mode: EvalMode;
+  modelName?: string;
+  apiKey?: string;
+  generateContent?: GeminiGenerateContentFn;
+  onEvent?: (event: PipelineStageEvent) => void;
+}
+
+interface EvalRunRowResult {
+  resultId: number;
+  rowId: number;
+  externalRowId: string;
+  deterministicPassed: boolean;
+  deterministicFailures: DeterministicCheckResult['failures'];
+  criterionScores: CriterionScore[];
+  totalScore: number;
+  confidence: number;
+  judgeRationale: string;
+  judgeRawValid: boolean;
+  routingStatus: RoutingStatus;
+}
+
+interface EvalRunSummary {
+  runId: number;
+  datasetId: number;
+  rubricId: number;
+  mode: EvalMode;
+  modelName: string;
+  status: 'completed';
+  totalRows: number;
+  passedCount: number;
+  escalatedCount: number;
+  autoApprovedCount: number;
+  autoRejectedCount: number;
+  needsReviewCount: number;
+  results: EvalRunRowResult[];
+}
+
+interface DatasetRowRecord {
+  id: number;
+  external_row_id: string;
+  input_text: string;
+  context_text: string;
+  model_output: string;
+  reference_answer: string | null;
+  metadata_json: string | null;
+}
+
+const nowIso = () => new Date().toISOString();
+
+export async function executeEvalRun(
+  db: Database.Database,
+  options: ExecuteEvalRunOptions,
+): Promise<EvalRunSummary> {
+  const dataset = db.prepare(`SELECT id FROM datasets WHERE id = ?`).get(options.datasetId) as { id: number } | undefined;
+  if (!dataset) throw new Error(`Dataset ${options.datasetId} not found`);
+
+  const rawRubric = db.prepare(`SELECT * FROM rubrics WHERE id = ?`).get(options.rubricId);
+  if (!rawRubric) throw new Error(`Rubric ${options.rubricId} not found`);
+  const rubric = parseRubricRow(rawRubric);
+
+  const rowRecords = db
+    .prepare(
+      `SELECT id, external_row_id, input_text, context_text, model_output, reference_answer, metadata_json
+       FROM dataset_rows WHERE dataset_id = ? ORDER BY id ASC`,
+    )
+    .all(options.datasetId) as DatasetRowRecord[];
+  if (rowRecords.length === 0) throw new Error(`Dataset ${options.datasetId} has no rows to evaluate`);
+
+  const modelName = options.modelName ?? (options.mode === 'demo' ? 'demo-evaluator-v1' : 'gemini-2.5-flash');
+  const insertRun = db.prepare(
+    `INSERT INTO eval_runs (dataset_id, rubric_id, mode, model_name, status, total_rows, passed_count, escalated_count)
+     VALUES (?, ?, ?, ?, 'running', ?, 0, 0)`,
+  );
+  const insertAudit = db.prepare(
+    `INSERT INTO audit_events (run_id, result_id, row_id, actor_type, event_type, previous_status, new_status, payload_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const insertResult = db.prepare(
+    `INSERT INTO eval_results (
+       run_id, row_id, deterministic_passed, deterministic_failures_json,
+       criterion_scores_json, total_score, confidence, judge_rationale,
+       judge_raw_valid, routing_status, human_verdict, human_rationale, reviewed_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)`,
+  );
+  const promoteGold = db.prepare(
+    `UPDATE dataset_rows
+     SET is_gold = 1, gold_answer = COALESCE(gold_answer, ?), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+     WHERE id = ? AND (is_gold = 0 OR gold_answer IS NULL)`,
+  );
+
+  const emit = (event: PipelineStageEvent): void => {
+    try {
+      options.onEvent?.(event);
+    } catch {
+      // Listener errors (e.g., closed SSE stream) must never abort or fail an eval run.
+    }
+  };
+
+  const runId = db.transaction(() => {
+    const info = insertRun.run(options.datasetId, options.rubricId, options.mode, modelName, rowRecords.length);
+    const createdRunId = Number(info.lastInsertRowid);
+    insertAudit.run(
+      createdRunId, null, null, 'system', 'run_started', null, 'running',
+      JSON.stringify({ datasetId: options.datasetId, rubricId: options.rubricId, mode: options.mode, modelName, totalRows: rowRecords.length }),
+    );
+    return createdRunId;
+  })();
+
+  emit({
+    type: 'run_started',
+    runId,
+    datasetId: options.datasetId,
+    rubricId: options.rubricId,
+    mode: options.mode,
+    modelName,
+    totalRows: rowRecords.length,
+    timestamp: nowIso(),
+  });
+
+  const emitRow = (
+    row: EvalRowInput,
+    stage: Extract<PipelineStageEvent, { type: 'row_stage' }>['stage'],
+    status: Extract<PipelineStageEvent, { type: 'row_stage' }>['status'],
+    extra?: Partial<Omit<Extract<PipelineStageEvent, { type: 'row_stage' }>, 'type' | 'runId' | 'rowId' | 'externalRowId' | 'stage' | 'status' | 'timestamp'>>,
+  ) => emit({ type: 'row_stage', runId, rowId: row.id, externalRowId: row.externalRowId, stage, status, timestamp: nowIso(), ...extra });
+
+  const results: EvalRunRowResult[] = [];
+  let autoApprovedCount = 0;
+  let autoRejectedCount = 0;
+  let needsReviewCount = 0;
+
+  try {
+    for (const rec of rowRecords) {
+      const rowInput: EvalRowInput = {
+        id: rec.id,
+        externalRowId: rec.external_row_id,
+        inputText: rec.input_text,
+        contextText: rec.context_text,
+        modelOutput: rec.model_output,
+        referenceAnswer: rec.reference_answer,
+        metadataJson: rec.metadata_json,
+      };
+      emitRow(rowInput, 'intake', 'completed');
+
+      const det = runDeterministicChecks(rowInput, rubric.deterministicRules);
+      emitRow(rowInput, 'deterministic', det.passed ? 'passed' : 'failed', {
+        detail: det.passed ? 'All deterministic checks passed' : det.failures.map((f) => f.rule).join(', '),
+      });
+
+      const judgeCall =
+        options.mode === 'demo'
+          ? { ok: true as const, rawText: evaluateWithDemoJudge(rowInput, rubric.criteria, det) }
+          : await evaluateWithGeminiJudge(rowInput, rubric.criteria, {
+              apiKey: options.apiKey,
+              model: modelName,
+              generateContent: options.generateContent,
+            });
+      const parsed = judgeCall.ok ? parseJudgeJsonString(judgeCall.rawText, rubric.criteria) : null;
+      const judgeRawValid = Boolean(parsed?.ok);
+      const criterionScores = parsed?.ok ? parsed.value.criterionScores : [];
+      const totalScore = parsed?.ok ? parsed.value.totalScore : 0;
+      const confidence = parsed?.ok ? parsed.value.confidence : 0;
+      const judgeRationale = parsed ? (parsed.ok ? parsed.value.rationale : parsed.error) : judgeCall.ok ? '' : judgeCall.error;
+
+      emitRow(rowInput, 'judge', judgeRawValid ? 'passed' : 'failed', { totalScore, confidence, detail: judgeRationale });
+
+      const decision = routeEvaluation({
+        deterministicPassed: det.passed,
+        judgeRawValid,
+        totalScore,
+        confidence,
+        passThreshold: rubric.passThreshold,
+        confidenceThreshold: rubric.confidenceThreshold,
+        autoRejectHighConfidence: rubric.autoRejectHighConfidence,
+      });
+
+      emitRow(rowInput, 'confidence_gate', det.passed && judgeRawValid && confidence >= rubric.confidenceThreshold ? 'passed' : 'escalated', { confidence });
+      emitRow(rowInput, 'routed', decision.routingStatus === 'auto_approved' ? 'passed' : decision.routingStatus === 'needs_review' ? 'escalated' : 'failed', {
+        routingStatus: decision.routingStatus,
+        totalScore,
+        confidence,
+        detail: decision.reason,
+      });
+
+      const resultId = db.transaction(() => {
+        const res = insertResult.run(
+          runId, rowInput.id, det.passed ? 1 : 0, JSON.stringify(det.failures),
+          JSON.stringify(criterionScores), totalScore, confidence, judgeRationale,
+          judgeRawValid ? 1 : 0, decision.routingStatus,
+        );
+        const createdResultId = Number(res.lastInsertRowid);
+        if (decision.routingStatus === 'auto_approved') promoteGold.run(rowInput.modelOutput, rowInput.id);
+        insertAudit.run(
+          runId, createdResultId, rowInput.id, 'judge', 'row_evaluated', null, decision.routingStatus,
+          JSON.stringify({ externalRowId: rowInput.externalRowId, deterministicPassed: det.passed, judgeRawValid, totalScore, confidence, reason: decision.reason }),
+        );
+        return createdResultId;
+      })();
+
+      emitRow(rowInput, 'audit', 'completed', { routingStatus: decision.routingStatus });
+
+      if (decision.routingStatus === 'auto_approved') autoApprovedCount++;
+      else if (decision.routingStatus === 'auto_rejected') autoRejectedCount++;
+      else needsReviewCount++;
+
+      results.push({
+        resultId,
+        rowId: rowInput.id,
+        externalRowId: rowInput.externalRowId,
+        deterministicPassed: det.passed,
+        deterministicFailures: det.failures,
+        criterionScores,
+        totalScore,
+        confidence,
+        judgeRationale,
+        judgeRawValid,
+        routingStatus: decision.routingStatus,
+      });
+    }
+
+    const passedCount = autoApprovedCount;
+    const escalatedCount = needsReviewCount;
+    db.transaction(() => {
+      db.prepare(`UPDATE eval_runs SET status = 'completed', passed_count = ?, escalated_count = ?, completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?`)
+        .run(passedCount, escalatedCount, runId);
+      insertAudit.run(runId, null, null, 'system', 'run_completed', 'running', 'completed', JSON.stringify({ totalRows: rowRecords.length, passedCount, escalatedCount, autoRejectedCount }));
+    })();
+
+    emit({ type: 'run_completed', runId, totalRows: rowRecords.length, passedCount, escalatedCount, timestamp: nowIso() });
+
+    return {
+      runId, datasetId: options.datasetId, rubricId: options.rubricId, mode: options.mode, modelName,
+      status: 'completed', totalRows: rowRecords.length, passedCount, escalatedCount,
+      autoApprovedCount, autoRejectedCount, needsReviewCount, results,
+    };
+  } catch (err) {
+    db.transaction(() => {
+      db.prepare(`UPDATE eval_runs SET status = 'failed', completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?`).run(runId);
+      insertAudit.run(runId, null, null, 'system', 'run_failed', 'running', 'failed', JSON.stringify({ error: err instanceof Error ? err.message : 'Run failed' }));
+    })();
+    throw err;
+  }
+}
