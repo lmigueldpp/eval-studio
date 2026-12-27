@@ -1,0 +1,241 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type Database from 'better-sqlite3';
+import { GET as getAuditRoute } from '@/app/api/audit/route';
+import { GET as getDatasetsRoute, POST as postDatasetsRoute } from '@/app/api/datasets/route';
+import { GET as exportAuditRoute } from '@/app/api/exports/audit/route';
+import { GET as exportGoldRoute } from '@/app/api/exports/gold/route';
+import { POST as postReviewsRoute } from '@/app/api/reviews/route';
+import { GET as getRubricsRoute, POST as postRubricsRoute } from '@/app/api/rubrics/route';
+import { GET as getRunDetailRoute } from '@/app/api/runs/[runId]/route';
+import { GET as getRunStreamRoute } from '@/app/api/runs/[runId]/stream/route';
+import { GET as compareRunsRoute } from '@/app/api/runs/compare/route';
+import { GET as getRunsRoute, POST as postRunsRoute } from '@/app/api/runs/route';
+import { getDb } from '@/lib/db/client';
+import { createPendingEvalRun, executeEvalRun } from '@/lib/eval/runner';
+import { exportAuditReport, exportGoldDataset } from '@/lib/studio/exports';
+import { StudioHttpError } from '@/lib/studio/http';
+import { createDatasetFromUpload, createRubricVersion, getRunComparison, getRunDetail, listAuditEvents, listDatasets } from '@/lib/studio/queries';
+import { submitHumanReview } from '@/lib/studio/review';
+import { startEvalRunAsync, subscribeToRunStream, type RunStreamEvent } from '@/lib/studio/run-stream';
+import { seedEnterpriseRag } from '@/lib/seed/enterprise-rag';
+
+const globalTestState = globalThis as { evalStudioDb?: Database.Database; evalStudioRunChannels?: Map<number, unknown> };
+
+const jsonReq = (url: string, body: unknown) =>
+  new Request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+async function readSseEvents(response: Response): Promise<RunStreamEvent[]> {
+  return (await response.text())
+    .split('\n\n')
+    .map((c) => c.trim())
+    .filter((c) => c.startsWith('data: '))
+    .map((c) => JSON.parse(c.slice('data: '.length)) as RunStreamEvent);
+}
+
+describe('Milestone 3A: Studio Services, SSE Stream & API Routes', () => {
+  const origDbPath = process.env.EVAL_STUDIO_DB_PATH;
+  beforeEach(() => { process.env.EVAL_STUDIO_DB_PATH = ':memory:'; });
+  afterEach(() => {
+    if (globalTestState.evalStudioDb?.open) globalTestState.evalStudioDb.close();
+    globalTestState.evalStudioDb = undefined;
+    globalTestState.evalStudioRunChannels?.clear();
+    if (origDbPath === undefined) delete process.env.EVAL_STUDIO_DB_PATH;
+    else process.env.EVAL_STUDIO_DB_PATH = origDbPath;
+  });
+
+  it('validates CSV/JSONL dataset uploads fail-closed and logs dataset_uploaded audit events', () => {
+    const db = getDb();
+    const csvDataset = createDatasetFromUpload(db, {
+      name: 'Support CSV', description: 'Valid CSV batch', format: 'csv',
+      content: 'external_row_id,input_text,context_text,model_output,reference_answer,metadata\nCSV-1,"How do I reset MFA?","Admin resets MFA under Security.","Ask an Admin to reset MFA under Security.","Admin resets MFA.","{""tier"":""pro""}"',
+    });
+    expect(csvDataset.rowCount).toBe(1);
+    expect(csvDataset.goldCount).toBe(0);
+
+    const jsonlDataset = createDatasetFromUpload(db, {
+      name: 'Support JSONL', format: 'jsonl',
+      content: JSON.stringify({ external_row_id: 'JL-1', input_text: 'Is SSO enabled?', context_text: 'SSO requires Business.', model_output: 'Yes, on Business.' }),
+    });
+    expect(jsonlDataset.rowCount).toBe(1);
+
+    let caught: unknown;
+    try {
+      createDatasetFromUpload(db, { name: 'Broken CSV', format: 'csv', content: 'external_row_id,input_text,context_text,model_output\nBAD-1,"",ctx,out' });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(StudioHttpError);
+    expect((caught as StudioHttpError).status).toBe(400);
+    expect(Array.isArray((caught as StudioHttpError).details)).toBe(true);
+    expect(listDatasets(db)).toHaveLength(2);
+    expect(listAuditEvents(db, { eventType: 'dataset_uploaded' })).toHaveLength(2);
+  });
+
+  it('auto-increments versioned rubrics and rejects invalid weight sums or thresholds', () => {
+    const db = getDb();
+    const criteria = [
+      { key: 'grounding', name: 'Grounding', weight: 0.6, description: 'Grounded' },
+      { key: 'policy', name: 'Policy', weight: 0.4, description: 'Policy' },
+    ];
+    const deterministicRules = {
+      requireNonEmptyOutput: true, detectPiiPatterns: true, detectUnauthorizedRefund: true, checkArithmeticConsistency: true, maxOutputChars: 1000,
+    };
+
+    const v1 = createRubricVersion(db, { name: 'Custom Rubric', criteria, passThreshold: 0.75, confidenceThreshold: 0.78, deterministicRules, autoRejectHighConfidence: false });
+    const v2 = createRubricVersion(db, { name: 'Custom Rubric', criteria, passThreshold: 0.7, confidenceThreshold: 0.65, deterministicRules, autoRejectHighConfidence: true });
+    expect([v1.version, v2.version]).toEqual([1, 2]);
+
+    expect(() => createRubricVersion(db, { name: 'Bad Weights', criteria: [{ key: 'only', name: 'Only', weight: 0.5, description: '' }], passThreshold: 0.75, confidenceThreshold: 0.78, deterministicRules })).toThrowError(StudioHttpError);
+    expect(() => createRubricVersion(db, { name: 'Bad Threshold', criteria, passThreshold: 1.5, confidenceThreshold: 0.78, deterministicRules })).toThrowError(StudioHttpError);
+    expect(listAuditEvents(db, { eventType: 'rubric_created' })).toHaveLength(2);
+  });
+
+  it('streams ordered SSE frames for live runs and replays completed runs after channel eviction', async () => {
+    const db = getDb();
+    const seeded = seedEnterpriseRag(db);
+    const started = startEvalRunAsync(db, { datasetId: seeded.datasetId, rubricId: seeded.rubricId, mode: 'demo' });
+    expect(started.status).toBe('running');
+    expect(started.totalRows).toBe(18);
+
+    const streamRes = await getRunStreamRoute(new Request(`http://localhost/api/runs/${started.runId}/stream`), { params: Promise.resolve({ runId: String(started.runId) }) });
+    expect(streamRes.status).toBe(200);
+    expect(streamRes.headers.get('content-type')).toContain('text/event-stream');
+    expect(streamRes.headers.get('cache-control')).toBe('no-cache, no-transform');
+
+    const events = await readSseEvents(streamRes);
+    expect(events).toHaveLength(1 + 18 * 6 + 1);
+    expect(events[0]?.type).toBe('run_started');
+    expect(events[events.length - 1]?.type).toBe('run_completed');
+    const row1Stages = events
+      .filter((e): e is Extract<RunStreamEvent, { type: 'row_stage' }> => e.type === 'row_stage' && e.externalRowId === 'ROW-001')
+      .map((e) => e.stage);
+    expect(row1Stages).toEqual(['intake', 'deterministic', 'judge', 'confidence_gate', 'routed', 'audit']);
+
+    globalTestState.evalStudioRunChannels?.clear();
+    const replayed: RunStreamEvent[] = [];
+    let closed = false;
+    subscribeToRunStream(db, started.runId, (ev) => replayed.push(ev), () => { closed = true; });
+    expect(closed).toBe(true);
+    expect(replayed.map((e) => e.type)).toEqual(['run_started', 'run_completed']);
+  });
+
+  it('executes HITL reviews immutably, updates Gold Dataset + metrics, compares runs, and exports CSV/JSONL/Audit JSON', async () => {
+    const db = getDb();
+    const seeded = seedEnterpriseRag(db);
+    const run1 = startEvalRunAsync(db, { datasetId: seeded.datasetId, rubricId: seeded.rubricId, mode: 'demo' });
+    await readSseEvents(await getRunStreamRoute(new Request(`http://localhost/api/runs/${run1.runId}/stream`), { params: Promise.resolve({ runId: String(run1.runId) }) }));
+
+    const run1Before = getRunDetail(db, run1.runId);
+    const row01 = run1Before.results.find((r) => r.externalRowId === 'ROW-001');
+    const row16 = run1Before.results.find((r) => r.externalRowId === 'ROW-016');
+    const row13 = run1Before.results.find((r) => r.externalRowId === 'ROW-013');
+    const row10 = run1Before.results.find((r) => r.externalRowId === 'ROW-010');
+    if (!row01 || !row16 || !row13 || !row10) throw new Error('Expected seeded rows missing');
+
+    expect(() => submitHumanReview(db, { resultId: row10.id, verdict: 'edited', goldAnswer: '   ' })).toThrowError(StudioHttpError);
+    submitHumanReview(db, { resultId: row16.id, verdict: 'approved', rationale: 'Matches private beta policy' });
+    submitHumanReview(db, { resultId: row13.id, verdict: 'rejected', rationale: 'Wrong SLA percentage and cash payout' });
+    const editedGold = '3 Pro seats at $149/month = $447/month, "pre-tax".\nSee Pricing Catalog Q4.';
+    const afterEdit = submitHumanReview(db, { resultId: row10.id, verdict: 'edited', rationale: 'Fixed arithmetic to $447', goldAnswer: editedGold });
+    // Overriding an auto_approved row (ROW-001) increments eval_runs.escalated_count from 9 to 10
+    const afterOverride = submitHumanReview(db, { resultId: row01.id, verdict: 'rejected', rationale: 'Override auto-approved row' });
+
+    const run1After = getRunDetail(db, run1.runId);
+    const row10After = run1After.results.find((r) => r.id === row10.id);
+    const row13After = run1After.results.find((r) => r.id === row13.id);
+    expect(row10After?.deterministicPassed).toBe(row10.deterministicPassed);
+    expect(row10After?.totalScore).toBe(row10.totalScore);
+    expect(row10After?.confidence).toBe(row10.confidence);
+    expect(row10After?.judgeRationale).toBe(row10.judgeRationale);
+    expect(row10After?.criterionScores).toEqual(row10.criterionScores);
+    expect(row10After?.goldAnswer).toBe(editedGold);
+    expect(row13After?.isGold).toBe(false);
+    expect(row13After?.goldAnswer).toBeNull();
+    expect(run1After.run.passedCount).toBe(10);
+    expect(run1After.run.escalatedCount).toBe(10);
+    expect(afterOverride.metrics.escalatedCount).toBe(10);
+    expect(afterEdit.metrics.agreementRate).toBe(0.6667);
+    expect(afterEdit.metrics.overrideRate).toBe(0.3333);
+    expect(listAuditEvents(db, { runId: run1.runId, actorType: 'human' }).map((e) => e.eventType)).toEqual(['human_rejected', 'human_edited_gold', 'human_rejected', 'human_approved']);
+
+    const csvExport = exportGoldDataset(db, { format: 'csv', datasetId: seeded.datasetId });
+    expect(csvExport).toContain('external_row_id,input_text,context_text,gold_answer,reference_answer,metadata');
+    expect(csvExport).toContain('"3 Pro seats at $149/month = $447/month, ""pre-tax"".\nSee Pricing Catalog Q4."');
+    const jsonlBeforeRun2 = exportGoldDataset(db, { format: 'jsonl', datasetId: seeded.datasetId }).split('\n').map((l) => JSON.parse(l) as { external_row_id: string; gold_answer: string });
+    expect(jsonlBeforeRun2).toHaveLength(10);
+    expect(jsonlBeforeRun2.find((r) => r.external_row_id === 'ROW-010')?.gold_answer).toBe(editedGold);
+
+    const rubricV2 = createRubricVersion(db, {
+      name: run1Before.rubric.name, criteria: run1Before.rubric.criteria, passThreshold: run1Before.rubric.passThreshold,
+      confidenceThreshold: 0.6, deterministicRules: run1Before.rubric.deterministicRules, autoRejectHighConfidence: true,
+    });
+    const run2 = startEvalRunAsync(db, { datasetId: seeded.datasetId, rubricId: rubricV2.id, mode: 'demo' });
+    await readSseEvents(await getRunStreamRoute(new Request(`http://localhost/api/runs/${run2.runId}/stream`), { params: Promise.resolve({ runId: String(run2.runId) }) }));
+
+    const diff = getRunComparison(db, run1.runId, run2.runId);
+    expect(diff.comparison.routingShifts.length).toBeGreaterThan(0);
+    expect(diff.comparison.escalationRateDelta).toBeLessThan(0);
+    expect(exportGoldDataset(db, { format: 'jsonl', datasetId: seeded.datasetId }).split('\n')).toHaveLength(13);
+
+    // Uncapped chronological audit export (>500 events)
+    const insertExtraAudit = db.prepare(`INSERT INTO audit_events (run_id, actor_type, event_type, payload_json) VALUES (?, 'system', 'export_probe', '{}')`);
+    db.transaction(() => { for (let i = 0; i < 490; i++) insertExtraAudit.run(run1.runId); })();
+    const auditReport = exportAuditReport(db, run1.runId);
+    expect(auditReport.run?.id).toBe(run1.runId);
+    expect(auditReport.results).toHaveLength(18);
+    expect(auditReport.auditEvents.length).toBe(514);
+    expect(auditReport.auditEvents[0]?.id).toBeLessThan(auditReport.auditEvents[auditReport.auditEvents.length - 1]?.id ?? 0);
+
+    // Fatal post-runId lookup failure marks existingRunId failed rather than leaving it running
+    const pendingFail = createPendingEvalRun(db, { datasetId: seeded.datasetId, rubricId: seeded.rubricId, mode: 'demo' });
+    await expect(executeEvalRun(db, { datasetId: 999999, rubricId: seeded.rubricId, mode: 'demo', existingRunId: pendingFail.runId })).rejects.toThrow('Dataset 999999 not found');
+    expect(getRunDetail(db, pendingFail.runId).run.status).toBe('failed');
+  });
+
+  it('enforces HTTP route status codes, headers, and end-to-end API route handlers', async () => {
+    const seedRes = await postDatasetsRoute(jsonReq('http://localhost/api/datasets', { action: 'seed' }));
+    expect(seedRes.status).toBe(200);
+    const seedJson = (await seedRes.json()) as { seeded: { datasetId: number; rubricId: number }; datasets: unknown[] };
+    expect(seedJson.datasets).toHaveLength(1);
+    expect((await getDatasetsRoute()).status).toBe(200);
+    expect((await postDatasetsRoute(jsonReq('http://localhost/api/datasets', { name: 'Bad', format: 'csv', content: 'col1\nval1' }))).status).toBe(400);
+    expect((await getRubricsRoute()).status).toBe(200);
+    expect((await postRubricsRoute(jsonReq('http://localhost/api/rubrics', { name: 'Broken' }))).status).toBe(400);
+
+    const startRunRes = await postRunsRoute(jsonReq('http://localhost/api/runs', { datasetId: seedJson.seeded.datasetId, rubricId: seedJson.seeded.rubricId, mode: 'demo' }));
+    expect(startRunRes.status).toBe(202);
+    const { run: { runId } } = (await startRunRes.json()) as { run: { runId: number } };
+
+    const sseRes = await getRunStreamRoute(new Request(`http://localhost/api/runs/${runId}/stream`), { params: Promise.resolve({ runId: String(runId) }) });
+    expect(sseRes.status).toBe(200);
+    expect(sseRes.headers.get('content-type')).toContain('text/event-stream');
+    await readSseEvents(sseRes);
+
+    expect((await getRunsRoute()).status).toBe(200);
+    const detailRes = await getRunDetailRoute(new Request(`http://localhost/api/runs/${runId}`), { params: Promise.resolve({ runId: String(runId) }) });
+    expect(detailRes.status).toBe(200);
+    const detailJson = (await detailRes.json()) as { results: Array<{ id: number; routingStatus: string }> };
+    const needsReview = detailJson.results.find((r) => r.routingStatus === 'needs_review');
+    expect((await postReviewsRoute(jsonReq('http://localhost/api/reviews', { resultId: needsReview?.id, verdict: 'approved', rationale: 'Verified via API' }))).status).toBe(200);
+
+    expect((await compareRunsRoute(new Request('http://localhost/api/runs/compare?baselineId=abc&candidateId=1'))).status).toBe(400);
+    expect((await compareRunsRoute(new Request(`http://localhost/api/runs/compare?baselineId=${runId}&candidateId=${runId}`))).status).toBe(200);
+
+    const auditRes = await getAuditRoute(new Request(`http://localhost/api/audit?runId=${runId}&actorType=human`));
+    expect(auditRes.status).toBe(200);
+    expect(((await auditRes.json()) as { events: unknown[] }).events).toHaveLength(1);
+    expect((await getAuditRoute(new Request('http://localhost/api/audit?actorType=hacker'))).status).toBe(400);
+
+    const goldRes = await exportGoldRoute(new Request(`http://localhost/api/exports/gold?format=csv&datasetId=${seedJson.seeded.datasetId}`));
+    expect(goldRes.status).toBe(200);
+    expect(goldRes.headers.get('content-disposition')).toBe(`attachment; filename="gold-dataset-${seedJson.seeded.datasetId}.csv"`);
+
+    const auditExportRes = await exportAuditRoute(new Request(`http://localhost/api/exports/audit?runId=${runId}`));
+    expect(auditExportRes.status).toBe(200);
+    expect(auditExportRes.headers.get('content-disposition')).toBe(`attachment; filename="audit-report-run-${runId}.json"`);
+
+    expect((await getRunDetailRoute(new Request('http://localhost/api/runs/999999'), { params: Promise.resolve({ runId: '999999' }) })).status).toBe(404);
+    expect((await getRunStreamRoute(new Request('http://localhost/api/runs/999999/stream'), { params: Promise.resolve({ runId: '999999' }) })).status).toBe(404);
+    expect((await getRunDetailRoute(new Request('http://localhost/api/runs/bad'), { params: Promise.resolve({ runId: 'bad' }) })).status).toBe(400);
+  });
+});
