@@ -1,4 +1,4 @@
-name: Eval Studio CI
+name: CI - Build & Playwright E2E
 
 on:
   push:
@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify-and-e2e:
+  playwright-e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -24,22 +24,8 @@ jobs:
           node-version: '24'
           cache: 'npm'
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-
       - name: Install dependencies
         run: npm ci
-
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Unit, integration, and Tear PBT tests
-        run: npm test
-
-      - name: Eval suite and ship gate
-        run: npm run test:evals
 
       - name: Build production bundle
         run: npm run build

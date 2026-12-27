@@ -8,6 +8,7 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:unit": "vitest run --exclude 'tests/tear/**'",
     "test:tear": "vitest run tests/tear",
     "test:e2e": "NODE_OPTIONS=\"--no-experimental-strip-types --import ./tests/e2e/register-ts.mjs\" playwright test",
     "test:evals": "bash scripts/ci/run_evals.sh",
