@@ -1,158 +1,131 @@
 # Design System & Visual Architecture: Eval Studio
 
-- **Status:** Design Baseline v1
-- **Aesthetic:** Dark Biometric Instrument Panel + Spatial Pipeline Telemetry
-- **Target Runtime:** Next.js App Router + Tailwind CSS + Custom SVG Instruments
+- **Status:** Design Baseline v3 (Locked)
+- **Aesthetic:** Pure Monochrome Precision Workbench (`03 HUD` Hardware Console)
+- **Target Runtime:** Next.js App Router (React 19) + Tailwind CSS v4 + Hybrid SVG/DOM & HiDPI Canvas 2D
 
 ---
 
-## 1. Visual Direction (Dark Biometric Instrument Panel)
+## 1. Visual Direction (Pure Monochrome Hardware Console)
 
-Eval Studio treats AI evaluation reliability like a clinical telemetry console rather than a generic SaaS admin dashboard. The interface draws directly from the **Neka UI Health Monitoring Dashboard** (RonDesignLab) reimagined in **dark mode**, paired with a **real-time spatial stage-to-stage pipeline graph** (Navexa-style glowing flow tracks + a collapsible live row stream panel).
+Eval Studio treats AI evaluation reliability like a clinical monochrome telemetry instrument rather than a generic SaaS admin dashboard. Every surface, control, and data readout relies strictly on luminance, hairline geometry, typography, and motion—never decorative color.
 
-### Anti-Slop Design Principles
+### Monochrome & Anti-Slop Principles
 
-- **Clinical precision over decoration:** Every visual element encodes live system telemetry (pass stability, human-LLM agreement, escalation risk, audit immutability). No decorative filler cards, fake charts, or marketing gradients.
-- **Generous breathing room:** Wide obsidian negative space (`#080A0D`), restrained hairline dividers (`rgba(255, 255, 255, 0.06)`), and uncluttered glass surfaces let oversized metrics and live pipeline motion breathe.
-- **Oversized hairline numerals:** Hero biometric values render in light geometric sans (`font-weight: 300`, `tabular-nums`) paired with subtle `11px-12px` uppercase tracked micro-labels.
-- **Atmospheric radial glows:** Status warmth comes from deep, localized mist glows behind focal SVG instruments (`#162C22`, `#2E2312`, `#2E1418`), never heavy drop shadows or glowing borders.
-- **Zero AI clichés:** Strictly no neon-purple/cyan gradients, no sparkle icons, no chat-bubble chrome, and no generic SaaS card grids.
+- **Zero rainbow/neon status pills:** Status semantics are encoded through luminance, crisp geometric glyphs, borders, and hatching (`■ PASS`, diagonal-hatched `◐ ESC`, inverted `◆ FAIL`, `■ APPROVED`, `× REJECTED`), never green/amber/red/purple fills.
+- **Zero `9999px` pill buttons:** Interactive controls use sharp `2px`/`3px` industrial corners (`--radius-ctrl: 2px`), segmented recessed trays (`--radius-tray: 2px`), and physical keycap indicators (`⌘K`).
+- **Clinical density in a single desktop screen (`100vh`):** On desktop (`>= 1024px` width and `>= 700px` height), the workbench locks to `100vh` with internal panel scrolling rather than page-level scrolling.
+- **Zero AI clichés:** Strictly no neon gradients, no sparkle icons, no glassmorphic blur soup, and no marketing card grids.
 
 ---
 
-## 2. Dark Theme Color & Surface Tokens
+## 2. Monochrome Color & Surface Tokens
 
-### Canvas, Surfaces & Borders
+### Surfaces, Borders & Text Luminance Hierarchy
 
 | Token | Value | Usage |
 | :--- | :--- | :--- |
-| `--bg-canvas` | `#080A0D` | Deep Obsidian root viewport canvas |
-| `--bg-surface` | `#0F1318` | Solid elevated panels, split-pane containers |
-| `--bg-glass` | `rgba(17, 22, 28, 0.72)` | Translucent floating navigation pill, overlays (`backdrop-filter: blur(12px)`) |
-| `--border-hairline` | `rgba(255, 255, 255, 0.06)` | Primary `1px` structural borders, SVG grid hairlines |
-| `--border-hairline-active` | `rgba(255, 255, 255, 0.14)` | Hover/selected card outlines, focus containers |
-| `--text-primary` | `#F3F4F6` | Display numerals, primary copy, active tab labels |
-| `--text-secondary` | `#9CA3AF` | Judge rationale, row excerpts, metadata values |
-| `--text-muted` | `#6B7280` | `11px-12px` micro-labels, inactive axes, timestamps |
+| `--bg-void` | `#050505` | Deep root viewport canvas, top header, bottom HUD dock safe zone |
+| `--bg-well` | `#0A0A0B` | Recessed trays, panel headers, stream drawer, keycap bases |
+| `--bg-surface-1` | `#111113` | Primary telemetry cards, split-pane containers, pipeline stage canvas |
+| `--bg-surface-2` | `#18181B` | Active tray buttons, selected rows, elevated surfaces |
+| `--border-subtle` | `#1F1F23` | Primary `1px` structural hairlines and SVG grid tracks |
+| `--border-interactive` | `#2E2E32` | Interactive control borders, recessed tray outlines, keycap rims |
+| `--border-active` | `#52525B` | Hover/focused border emphasis and active container edges |
+| `--text-muted` | `#71717A` | `9px–10px` micro-labels, indices, inactive axes, timestamps |
+| `--text-secondary` | `#A1A1AA` | Judge rationale, row excerpts, metadata values, inactive tabs |
+| `--text-primary` | `#EDEDEF` | Primary body copy, row titles, readable evaluation content |
+| `--text-peak` | `#FFFFFF` | Hero numerals, active buttons (`RUN EVAL`), focal canvas dots |
 
-### Biometric Atmospheric States
+### Monochrome Status Tags
 
-| Semantic State | Radial Mist Glow | Hairline Stroke | Luminous Focal Node | Evaluation Meaning |
-| :--- | :--- | :--- | :--- | :--- |
-| **Optimal / Grounded** | `#162C22` (Deep sage-emerald mist) | `#86EFAC` / `#C6F68D` | `#D9F99D` | `auto_approved`, `human_approved`, Gold Dataset verified, `Optimal` calibration |
-| **Borderline / Watch** | `#2E2312` (Warm ochre-amber mist) | `#FCD34D` / `#F59E0B` | `#FDE68A` | Confidence `< 0.78`, `needs_review` escalation, calibration drift warning |
-| **Violation / Critical** | `#2E1418` (Clinical crimson-coral mist) | `#FB7185` / `#F43F5E` | `#FDA4AF` | Deterministic rule failure, hallucination, `auto_rejected`, `human_rejected` |
+| Semantic State | Visual Treatment | Tag Format | Evaluation Meaning |
+| :--- | :--- | :--- | :--- |
+| **Auto-Pass / Grounded** | Hairline `#2A2A2E` border, `#A1A1AA` text | `■ PASS` | `auto_approved`, deterministic checks pass, `confidence >= threshold` |
+| **Escalated / Watch** | Dashed `#71717A` border, `45deg` diagonal hatch (`rgba(255,255,255,0.06)`), `#EDEDEF` text | `◐ ESC` | `needs_review` escalation (`confidence < 0.78` or borderline) |
+| **Deterministic / Hard Fail** | High-contrast inverted `#FFFFFF` background, `#050505` bold text, `2px` left white rail | `◆ FAIL` | Deterministic rule failure, schema/API error, or violation |
+| **Human Approved** | Solid `#18181B` fill, `#52525B` border, `#FFFFFF` text | `■ APPROVED` | `human_approved` / promoted to Gold Dataset |
+| **Rejected** | `#0A0A0B` fill, `#2E2E32` border, `#71717A` strikethrough text | `× REJECTED` | `human_rejected` or `auto_rejected` |
 
-### Typography Scale & Font Families
+### Typography (`Geist` + `Geist Mono`)
 
-- **Display & UI Sans:** `Inter` or `Plus Jakarta Sans`
-  - **Biometric Hero Numerals:** `44px-56px`, `font-weight: 300`, `line-height: 1`, `font-variant-numeric: tabular-nums`, tight tracking (`-0.03em`).
-  - **Section / Card Headings:** `14px-16px`, `font-weight: 500`, `letter-spacing: -0.01em`.
-  - **Micro-Labels & Stage Badges:** `11px-12px`, `font-weight: 500`, `text-transform: uppercase`, `letter-spacing: 0.08em`.
-- **Monospace Telemetry:** `JetBrains Mono`
-  - Used exclusively for row IDs (`ROW-014`), confidence scores (`0.74`), threshold constants (`0.78`), rubric weights (`0.35`), and audit event IDs/timestamps (`tabular-nums`).
-
----
-
-## 3. Hero Component 1: Real-Time Stage-to-Stage Evaluation Pipeline Graph
-
-The centerpiece of the **Pipeline** view is a spatial animated SVG circuit representing the fail-closed evaluation architecture in live execution.
-
-### 6-Stage Spatial Topology
-
-1. **Stage 1 — `Dataset Intake`:** Ingested CSV/JSONL or 18-row Enterprise Support & RAG QA seed batch enters the circuit.
-2. **Stage 2 — `Stage 1: Deterministic Checks`:** Hard rule validation (non-empty output, banned phrases/PII patterns, numeric consistency, length/format bounds).
-3. **Stage 3 — `Stage 2: Rubric LLM Judge`:** Structured Zod-validated evaluation across weighted criteria (Demo Evaluator or Gemini Live).
-4. **Stage 4 — `Confidence Gate (< 0.78)`:** Fail-closed threshold splitter checking deterministic status, schema validity, `confidence >= 0.78`, and `total_score >= pass_threshold`.
-5. **Stage 5 — Split Routing Branches:**
-   - **Upper Emerald Track:** `Auto-Approved` -> `Gold Dataset` (clean passes with `confidence >= 0.78` and deterministic pass).
-   - **Lower Amber/Coral Track:** `HITL Review Queue` -> `Human Triage (A / R / E)` -> branches to `Gold Dataset` (`human_approved` / edited Golden Answer) or `Rejected` (`human_rejected` / `auto_rejected`).
-   - *Fail-Closed Shortcut:* Deterministic rule failures and Zod/API parse errors route directly along the lower coral/amber bypass track into `HITL Review Queue` without ever touching `Auto-Approved`.
-6. **Stage 6 — Bottom Spine (`Immutable Audit Ledger`):** A horizontal append-only spine running beneath the graph; every stage transition, routing decision, and human action drops a crisp vertical pulse line onto the ledger spine.
-
-### Live SSE Packet Motion (`/api/runs/[runId]/stream`)
-
-- During an active evaluation run, the backend streams per-row stage transitions over **Server-Sent Events (`SSE`)**.
-- Each row renders as a luminous SVG packet traveling smoothly along the active cubic Bezier track from stage to stage:
-  - **Emerald (`#86EFAC` / `#D9F99D`)** for clean passes entering `Auto-Approved` -> `Gold Dataset`.
-  - **Amber (`#FCD34D` / `#F59E0B`)** for low-confidence (`< 0.78`) or borderline rows escalating to `HITL Review Queue`.
-  - **Coral (`#FB7185` / `#F43F5E`)** for deterministic rule failures or parse/policy violations.
-- Each stage node displays a live tabular counter (`queued`, `active`, `completed`), subtle radial mist pulse on hit, and stage latency/mode indicator.
-
-### Docked Left-Hand Live Row Stream Panel
-
-- **Collapsible panel** docked alongside the spatial SVG graph (toggleable via keyboard/button without losing stream subscription).
-- **Filter tabs:** `All`, `Passed`, `Escalated`, `Rule Fail`.
-- **Row telemetry item:** External row ID (`JetBrains Mono`), mini confidence progress bar with `0.78` tick mark, weighted score, and current stage badge.
-- **Interactive Path Highlight:** Selecting any row in the stream dims unrelated tracks and illuminates that specific row's exact traversed path through the 6 pipeline stages (including its vertical drop-line into the `Immutable Audit Ledger`).
+- **UI & Display Sans (`Geist` / `--font-sans`):**
+  - **Biometric Hero Numerals:** `30px` (`22px` in paired subcards), `font-weight: 300`, `line-height: 1`, `letter-spacing: -0.025em`, `font-variant-numeric: tabular-nums`.
+  - **Body & Row Excerpts:** `11px–13px`, crisp `-webkit-font-smoothing: antialiased`.
+- **Telemetry Monospace (`Geist Mono` / `--font-mono`, `tabular-nums`):**
+  - **Top/Bottom HUD & Panel Headers:** `9px–11px`, uppercase, `letter-spacing: 0.05em–0.09em`.
+  - **Data Identifiers & Constants:** Row IDs (`ROW-001`..`ROW-018`), confidence values (`0.78`), rubric weights (`0.35`), and audit event IDs (`AUD-0018`).
 
 ---
 
-## 4. Hero Component 2: Neka-Style Biometric Reliability Vitals
+## 3. Locked Navigation Shell (`03 HUD` — Corner Hardware HUD Dock)
 
-Positioned directly alongside/below the pipeline graph are four bespoke SVG telemetry instruments modeled on Neka UI's atmospheric health gauges:
+The application chrome uses a fixed **`03 HUD`** hardware frame around the flex viewport:
 
-### 1. Grounding & Pass Harmonics *(Blood Oxygen Style)*
-
-- **Primary Metric:** Oversized `font-weight: 300` **Pass Rate** percentage (`tabular-nums`) + semantic status badge (`Optimal` / `Watch` / `Critical`).
-- **SVG Visualization:** Intertwining hairline sine-wave harmonics across a `1` to `100` horizontal scale inside a deep sage-emerald radial mist (`#162C22`, shifting to amber/coral if pass rate degrades).
-- **Signal Encoding:** Wave coherence and phase alignment reflect per-row score variance and deterministic stability, anchored by luminous start and end dots (`#D9F99D`).
-
-### 2. Calibration Orbit *(Heart Age Style)*
-
-- **Primary Metric:** **Human-LLM Agreement Rate** percentage + signed delta vs. previous run (e.g., `+4.2% vs Run v1` in `JetBrains Mono`).
-- **SVG Visualization:** Fine wireframe orbital / Lissajous rings converging toward a glowing focal node plotted along a bottom `Drifting <-> Calibrated` horizontal axis.
-- **Signal Encoding:** Ring eccentricity and node position reflect calibration convergence (high agreement pulls the focal node cleanly toward `Calibrated` inside emerald mist; high override rate shifts the node toward `Drifting` in amber mist).
-
-### 3. Escalation & Risk Arc *(Inflammation `hs-CRP` Style)*
-
-- **Primary Metric:** **Escalation / Override Index** (`needs_review` share and human reversal ratio).
-- **SVG Visualization:** Concentric dashed and solid radar threshold arcs segmented into four labeled zones: `Optimal · Low · Elevated · Critical`.
-- **Signal Encoding:** A single active glowing indicator dot sits on the calibrated arc segment corresponding to current escalation/risk pressure, tinted emerald, amber, or coral by threshold zone.
-
-### 4. Gold & Audit Pulse Cards *(Bloodwork / Measurements Style)*
-
-- **Layout:** Two compact, stacked or paired atmospheric cards sharing the bottom instrument slot:
-  - **Verified Gold Dataset Card:** Concentric geometric rings framing total verified Gold rows (`is_gold = true`) and human-promoted vs. auto-approved breakdown.
-  - **Audit Ledger Pulse Card:** Subtle funnel waveform framing total append-only `audit_events` count, latest event type, and monotonic timestamp (`tabular-nums`).
+1. **Flush `42px` Top Header (`#050505`, `1px` `#1F1F23` bottom border):**
+   - **Left Cluster:** `EVAL.STUDIO` wordmark `/` active run & mode label (`RUN-001 · DEMO`) + dataset pill (`18 ROWS`).
+   - **Right Cluster:** `DEMO | GEMINI` segmented mode tray, `⌘K` palette keycap button, and inverted `#FFFFFF` `RUN EVAL` primary button (`2px` radius).
+2. **Reserved `52px` Bottom Hardware HUD Dock (`#050505`, `#121215` top hairline):**
+   - Centered floating dock (`#0A0A0B`, `1px` `#2E2E32` border, `2px` radius) housing the 4 numbered views plus key hints (`1–4` & `⌘K`):
+     - `[01] PIPELINE` — Live Vitals + Row Stream + Spatial Pipeline Graph
+     - `02 QUEUE` — Keyboard-First HITL Review Split Pane (with pending badge count)
+     - `03 RUBRIC` — Weighted Rubric Builder, Confidence Gate & Run v1 vs v2 Comparison
+     - `04 AUDIT` — Immutable `audit_events` Ledger & Gold/Audit Exports
 
 ---
 
-## 5. Navigation & Layout (4 Focused Views)
+## 4. One-Screen (`100vh`) Pipeline Layout
 
-### Top Floating Pill Navigation
+View `01 PIPELINE` fits cleanly within the `100vh` desktop viewport in two vertical bands:
 
-A single minimal floating pill centered at the top of the viewport (`--bg-glass`, `1px` hairline border `--border-hairline`), paired with a compact active-dataset & evaluator-mode pill (`Demo Evaluator` vs `Gemini Live`):
+### Top Band: 4 Monochrome HiDPI Canvas 2D Biometric Vitals (`148px` fixed height)
 
-1. **`Pipeline`**
-   - Real-Time Stage-to-Stage SVG Pipeline Graph + Collapsible Left-Hand Live Row Stream Panel + 4 Biometric Reliability Vitals + Quick Dataset Intake / 18-row Seed launcher.
-2. **`Review Queue`**
-   - Keyboard-first HITL Split Pane:
-     - **Left Context Pane:** Input prompt, retrieved grounding context (with highlighted policy/numeric spans), candidate model output, and optional pre-existing reference answer.
-     - **Right Decision Pane:** Deterministic pre-check pass/fail badges, 4-criterion rubric score bars, judge rationale, confidence gauge relative to `0.78`, current routing status, and action bar (`A` Approve, `R` Reject, `E` Edit Golden Answer, `N`/`P` Navigate).
-3. **`Rubric & Runs`**
-   - Interactive Rubric Builder: 4 criterion weight controls (summing/normalized cleanly), pass cutoff slider, confidence threshold slider (`0.78` default), deterministic rule toggles, `auto_reject_high_confidence` toggle, and Demo/Gemini mode switch.
-   - Side-by-side **Run v1 vs Run v2** comparison showing Pass Rate, Escalation Rate, Agreement Rate, Override Rate, and per-row routing shift matrix.
-4. **`Audit & Export`**
-   - Filterable, strictly read-only **Immutable Audit Timeline** (`audit_events` grouped/filterable by run, actor `system | judge | human`, event type, and row ID).
-   - One-click export triggers: **Gold Dataset (`JSONL` / `CSV`)** and **Audit Report (`JSON`)**.
+Arranged in a 4-column grid (`12px` gap, responsive 2-column / 1-column fallback below `1024px` or `700px` height):
+
+1. **`01 // PASS & GROUNDING` (Harmonics):**
+   - Hero pass rate percentage (`tabular-nums`) + `AVG GRD` delta.
+   - HiDPI Canvas 2D intertwining **Hann-coupled sine waves** (`sin(pi * u)` envelope) modulated by average grounding score, anchored by luminous `#FFFFFF` endpoint dots.
+2. **`02 // CALIBRATION ORBIT` (3D Euler Wireframe):**
+   - Human-LLM agreement percentage + signed delta / reversal count.
+   - HiDPI Canvas 2D **3D Euler wireframe** orbital rings sorted via painter's algorithm (`z`-depth alpha), paired with a bottom `DRIFTING <-> CALIBRATED` axis indicator dot.
+3. **`03 // ESCALATION INDEX` (Radar Arcs):**
+   - Escalation ratio (`0.00–1.00`) + pending queue count.
+   - HiDPI Canvas 2D concentric semicircular **radar arcs** with 12 calibrated tick marks, dynamic sweep indicator, and four zone labels (`OPT · LOW · ELEV · CRIT`).
+4. **`04A // GOLD DATASET` + `04B // AUDIT LEDGER` (Paired Telemetry Stack):**
+   - **04A Gold Dataset:** Verified gold fraction (`auto` + `human` breakdown) alongside HiDPI Canvas 2D **concentric telemetry rings** with completion arc.
+   - **04B Audit Ledger:** Total `audit_events` count and latest event tag alongside HiDPI Canvas 2D **isometric funnel ellipses** pulsing downward.
+
+### Bottom Workspace: Live Row Stream + Spatial Pipeline Graph
+
+A two-column split (`310px` left stream, collapsible to a `44px` vertical rail, + `1fr` right pipeline graph):
+
+1. **Compact Self-Scrolling Live Row Stream (`34px` rows):**
+   - Filter tray: `ALL | PASS | ESC | FAIL`.
+   - Quick-jump range tray: `1–10 | 11–18 | ALL`.
+   - Each `34px` row displays external row ID (`ROW-001`), excerpt title, mini confidence bar with `0.78` threshold tick, numeric confidence, and monochrome status tag (`■ PASS`, `◐ ESC`, `◆ FAIL`).
+   - Hovering or clicking a row isolates its exact traversed path in the pipeline graph.
+2. **Spatial Pipeline Graph (Hybrid Static SVG/DOM + HiDPI Canvas 2D):**
+   - **Static Layer (SVG + DOM Stage Nodes):** 9 stage nodes (`01 INTAKE`, `02 DETERMINISTIC`, `03 RUBRIC JUDGE`, `04 CONF GATE`, `05A AUTO-PASS`, `05B HITL QUEUE`, `06 HUMAN TRIAGE`, `OUT GOLD DATA`, `OUT REJECTED`), `#1F1F23` cubic Bézier tracks, dashed fail-closed bypass tracks, and dashed vertical drop lines to the bottom `IMMUTABLE AUDIT LEDGER` spine.
+   - **Dynamic Layer (HiDPI Canvas 2D):**
+     - **160-step arc-length parameterized cubic Bézier LUT** (`buildBezierLUT` / `evalLUT`) driving smooth comet-trail packet motion along active paths from SSE run transitions.
+     - **Exponential-decay path isolation** (`1 - Math.exp(-14 * dt)` lerp) smoothly illuminating the selected row's exact route while dimming unrelated tracks.
+     - **Audit spine tick drops:** Vertical `#FFFFFF` pulses dropping onto the bottom audit spine as rows settle or receive human triage.
+   - **Single-Line Telemetry Strips:** `IMMUTABLE AUDIT LEDGER` latest event strip (`32px`) and `Path Inspector` strip (`32px`) with `INSPECT IN QUEUE ->` jump.
 
 ---
 
-## 6. Motion & Accessibility
+## 5. Motion, Contrast & Keyboard Accessibility
 
-### 60fps Motion Discipline
+### Frame-Rate & `prefers-reduced-motion` Fallback
 
-- Animate only GPU-composited properties (`transform`, `opacity`) and lightweight SVG `stroke-dashoffset` / CSS `offset-path` motion so live SSE streams run at a steady 60fps without layout thrashing.
-- Keep ambient harmonic waves subtle and low-amplitude so they convey live instrumentation without distracting reviewers reading text.
+- All Canvas 2D vitals and pipeline animations run on `requestAnimationFrame` clamped to `dpr <= 2`, updating purely in GPU/Canvas memory without React layout thrashing.
+- Under `prefers-reduced-motion: reduce`, continuous harmonic oscillation, Euler rotation, funnel drift, and packet travel stop (`decay = 1`, stationary focal markers, static illuminated tracks, instantaneous stage counts).
 
-### `prefers-reduced-motion` Fallback
+### WCAG AA Contrast & Keyboard Navigation
 
-- Wrap all continuous wave oscillations, orbital rotations, and SVG packet travel animations in `@media (prefers-reduced-motion: no-preference)`.
-- Under `prefers-reduced-motion: reduce`, render crisp static illuminated SVG tracks, directional arrowheads, stationary focal dots, and instantaneous stage badge updates.
-
-### Contrast & Keyboard Accessibility
-
-- Maintain **WCAG AA** contrast ratios across all text, numeric readouts, micro-labels, and semantic status badges on `#080A0D` and `#0F1318` surfaces (including mist overlays).
-- Every interactive control, filter tab, row stream item, and pipeline node is keyboard focusable with a clear high-contrast focus ring (`:focus-visible`) and explicit accessible name.
-- Global Review Queue shortcuts (`A`, `R`, `E`, `N`, `P`) expose `aria-keyshortcuts`, show subtle keycap hints, and automatically yield whenever focus is inside an `<input>`, `<textarea>`, `<select>`, or `[contenteditable]` element (such as the Golden Answer editor).
+- `#EDEDEF` (`--text-primary`) and `#A1A1AA` (`--text-secondary`) maintain WCAG AA contrast on `#050505`, `#0A0A0B`, and `#111113` surfaces; inverted `◆ FAIL` tags (`#050505` on `#FFFFFF`) exceed AAA contrast.
+- Every control, dock button, stream row, filter tray button, and pipeline node supports `:focus-visible` outlines and explicit accessible labels (`aria-label`, `aria-live="polite"` for SSE run updates).
+- Global shortcuts:
+  - Dock navigation: `1` (`Pipeline`), `2` (`Queue`), `3` (`Rubric`), `4` (`Audit`), and `Cmd/Ctrl+K` (Command Palette).
+  - Review Queue (`02 QUEUE`): `A` (Approve), `R` (Reject), `E` (Edit Golden Answer), `N` / `P` (Next / Previous).
+  - All single-key shortcuts automatically yield when focus is inside `<input>`, `<textarea>`, `<select>`, or `[contenteditable="true"]`, or when modifier keys (`Cmd`/`Ctrl`/`Alt`) are held.

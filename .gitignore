@@ -7,6 +7,8 @@ node_modules/
 # Next.js
 .next/
 out/
+next-env.d.ts
+*.tsbuildinfo
 
 # Environment
 .env*.local
@@ -18,3 +20,20 @@ out/
 
 # Testing & coverage
 coverage/
+
+# AI / Agent harness & local tooling (never commit or push)
+.claude/
+.gemini/
+.cursor/
+.codex/
+.agents/
+.agent/
+.antigravity/
+.mcp.json
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+docs/ui-prototype.html
+*-prototype.html
+*-change.html
+scratch/
