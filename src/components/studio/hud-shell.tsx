@@ -27,18 +27,19 @@ function HudShell() {
 
   return (
     <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col">
-      <header className="h-[40px] shrink-0 border-b border-border-subtle bg-void px-3 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0 flex-1 font-mono text-[11px] tracking-label">
+      <header className="h-[40px] shrink-0 border-b border-border-subtle bg-void px-2.5 sm:px-3 flex items-center justify-between gap-1.5 sm:gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 font-mono text-[11px] tracking-label">
           <h1 className="text-[12px] font-bold tracking-wide text-text-peak shrink-0">EVAL.STUDIO</h1>
           <span aria-hidden="true" className="text-text-muted shrink-0">/</span>
           {state.runs.length > 0 ? (
-            <div className="hidden sm:block shrink-0">
+            <div className="hidden sm:block shrink-0 min-w-0">
               <SelectField
                 aria-label="Select active evaluation run"
                 title="Select active evaluation run"
                 value={state.activeRunId ?? ''}
                 onChange={(e) => void actions.selectRunById(Number(e.target.value))}
-                className="min-w-[148px] tabular"
+                wrapperClassName="min-w-0 max-w-[172px]"
+                className="min-w-[120px] tabular"
               >
                 {activeRunMissingFromList && state.runDetail && (
                   <option value={state.runDetail.run.id}>
@@ -61,7 +62,7 @@ function HudShell() {
             disabled={state.isRunning}
             value={state.selectedDatasetId ?? ''}
             onChange={(e) => actions.setSelectedDatasetId(Number(e.target.value))}
-            wrapperClassName="min-w-0 max-w-[260px]"
+            wrapperClassName="min-w-0 flex-1 max-w-[260px]"
             className="tabular"
           >
             {state.datasets.length === 0 ? (
