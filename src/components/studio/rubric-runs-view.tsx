@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { SelectField } from '@/components/ui-primitives';
 import { ApiClientError, compareEvalRuns } from '@/lib/api-client';
 import type { DeterministicRulesConfig, RoutingStatus, RubricCriterion } from '@/lib/eval/types';
 import { formatSignedDelta, normalizeCriterionWeights } from '@/lib/studio/formatters';
@@ -21,6 +22,22 @@ const ROUTING_SHORT: Record<RoutingStatus, string> = {
   auto_rejected: '◆ FAIL',
   human_rejected: '× REJ',
 };
+
+const STATUS_RANK: Record<RoutingStatus, number> = {
+  auto_approved: 2,
+  human_approved: 2,
+  needs_review: 1,
+  auto_rejected: 0,
+  human_rejected: 0,
+};
+
+function isRegressionShift(shift: { fromStatus: RoutingStatus; toStatus: RoutingStatus; scoreDelta: number }): boolean {
+  if (shift.toStatus === 'auto_rejected' || shift.toStatus === 'human_rejected') return true;
+  const rankDiff = STATUS_RANK[shift.toStatus] - STATUS_RANK[shift.fromStatus];
+  if (rankDiff < 0) return true;
+  if (rankDiff === 0 && shift.scoreDelta < 0) return true;
+  return false;
+}
 
 function cloneRubricToDraft(rubric: StudioRubric): CreateRubricInput {
   return {
@@ -55,12 +72,52 @@ function emptyFallbackDraft(): CreateRubricInput {
   };
 }
 
-function DeltaCard({ label, value, detail }: { label: string; value: string; detail: string }) {
+function buildWeightInputs(criteria: readonly RubricCriterion[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const c of criteria) out[c.key] = String(Number(c.weight.toFixed(4)));
+  return out;
+}
+
+function DeltaCard({
+  label,
+  value,
+  detail,
+  rawDelta,
+  polarity,
+}: {
+  label: string;
+  value: string;
+  detail: string;
+  rawDelta: number | null;
+  polarity: 'higher-better' | 'lower-better';
+}) {
+  const isFlat = rawDelta === null || !Number.isFinite(rawDelta) || Math.abs(rawDelta) < 1e-6;
+  const isImproved = !isFlat && (polarity === 'higher-better' ? rawDelta > 0 : rawDelta < 0);
+  const arrow = isFlat ? '—' : rawDelta > 0 ? '▲' : '▼';
+  const polarityTag = isFlat ? 'FLAT' : isImproved ? 'IMPROVED' : 'REGRESSED';
+
+  const cardTone = isFlat
+    ? 'border-border-subtle'
+    : isImproved
+      ? 'border-border-active'
+      : 'border-border-interactive border-l-2 border-l-text-peak';
+
+  const badgeTone = isFlat
+    ? 'text-text-muted border-border-subtle bg-surface-1'
+    : isImproved
+      ? 'text-text-peak border-border-active bg-surface-2'
+      : 'text-void border-text-peak bg-text-peak font-bold';
+
   return (
-    <div className="border border-[#1F1F23] bg-[#0A0A0B] rounded-[2px] p-2.5 flex flex-col gap-1">
-      <span className="font-mono text-[9px] uppercase tracking-[0.07em] text-[#A1A1AA]">{label}</span>
-      <span className="text-[20px] font-light leading-none text-[#FFFFFF] tabular">{value}</span>
-      <span className="font-mono text-[9px] text-[#A1A1AA] tabular truncate">{detail}</span>
+    <div className={`border bg-well rounded-ctrl p-3 flex flex-col gap-1.5 ${cardTone}`}>
+      <div className="flex items-center justify-between gap-1">
+        <span className="font-mono text-[10px] uppercase tracking-label text-text-secondary truncate">{label}</span>
+        <span className={`px-1.5 py-0.5 border rounded-ctrl font-mono text-[10px] leading-none shrink-0 tabular ${badgeTone}`}>
+          {arrow} {polarityTag}
+        </span>
+      </div>
+      <span className="text-[20px] font-light leading-none tracking-tight text-text-peak tabular">{value}</span>
+      <span className="font-mono text-[10px] text-text-muted tabular truncate">{detail}</span>
     </div>
   );
 }
@@ -71,6 +128,10 @@ export function RubricRunsView() {
 
   const [templateId, setTemplateId] = useState<number | null>(() => initialSource?.id ?? null);
   const [draft, setDraft] = useState<CreateRubricInput>(() => (initialSource ? cloneRubricToDraft(initialSource) : emptyFallbackDraft()));
+  const [weightInputs, setWeightInputs] = useState<Record<string, string>>(() => buildWeightInputs(draft.criteria));
+  const [passInput, setPassInput] = useState<string>(() => draft.passThreshold.toFixed(2));
+  const [confInput, setConfInput] = useState<string>(() => draft.confidenceThreshold.toFixed(2));
+  const [maxCharsInput, setMaxCharsInput] = useState<string>(() => String(draft.deterministicRules.maxOutputChars));
   const [saving, setSaving] = useState(false);
   const [builderError, setBuilderError] = useState<string | null>(null);
   const [builderSuccess, setBuilderSuccess] = useState<string | null>(null);
@@ -101,18 +162,23 @@ export function RubricRunsView() {
       setBaselineId(null);
       return;
     }
-    setCandidateId((prev) =>
-      prev !== null && comparableRuns.some((r) => r.id === prev) ? prev : (comparableRuns[0]?.id ?? null),
-    );
-    setBaselineId((prev) =>
-      prev !== null && comparableRuns.some((r) => r.id === prev)
-        ? prev
-        : (comparableRuns[1]?.id ?? comparableRuns[0]?.id ?? null),
-    );
-  }, [comparableRuns]);
+    const nextCandidate =
+      candidateId !== null && comparableRuns.some((r) => r.id === candidateId)
+        ? candidateId
+        : (comparableRuns[0]?.id ?? null);
+    let nextBaseline =
+      baselineId !== null && comparableRuns.some((r) => r.id === baselineId)
+        ? baselineId
+        : (comparableRuns.find((r) => r.id !== nextCandidate)?.id ?? null);
+    if (nextBaseline === nextCandidate) {
+      nextBaseline = comparableRuns.find((r) => r.id !== nextCandidate)?.id ?? null;
+    }
+    setCandidateId(nextCandidate);
+    setBaselineId(nextBaseline);
+  }, [comparableRuns, baselineId, candidateId]);
 
   useEffect(() => {
-    if (comparableRuns.length < 2 || baselineId === null || candidateId === null) {
+    if (comparableRuns.length < 2 || baselineId === null || candidateId === null || baselineId === candidateId) {
       setComparison(null);
       setCompareError(null);
       setCompareLoading(false);
@@ -151,30 +217,75 @@ export function RubricRunsView() {
     return matching.reduce((max, r) => Math.max(max, r.version), 0) + 1;
   }, [state.rubrics, draft.name]);
 
+  const syncFromRubric = (rubric: StudioRubric) => {
+    const cloned = cloneRubricToDraft(rubric);
+    setDraft(cloned);
+    setWeightInputs(buildWeightInputs(cloned.criteria));
+    setPassInput(cloned.passThreshold.toFixed(2));
+    setConfInput(cloned.confidenceThreshold.toFixed(2));
+    setMaxCharsInput(String(cloned.deterministicRules.maxOutputChars));
+  };
+
   const handleSelectTemplate = (rubricId: number) => {
     const found = state.rubrics.find((r) => r.id === rubricId);
     if (!found) return;
     setTemplateId(found.id);
-    setDraft(cloneRubricToDraft(found));
+    syncFromRubric(found);
     setBuilderError(null);
     setBuilderSuccess(null);
   };
 
-  const updateCriterionWeight = (key: string, nextWeight: number) => {
+  const handleUseActive = () => {
+    if (templateId === null) return;
+    const target = state.rubrics.find((r) => r.id === templateId);
+    actions.setSelectedRubricId(templateId);
+    setBuilderError(null);
+    setBuilderSuccess(
+      target ? `ACTIVE RUBRIC SET: ${target.name} v${target.version}` : 'ACTIVE RUBRIC UPDATED',
+    );
+  };
+
+  const handleWeightTextChange = (key: string, raw: string) => {
+    setWeightInputs((prev) => ({ ...prev, [key]: raw }));
+    setBuilderError(null);
+    setBuilderSuccess(null);
+    const parsed = Number.parseFloat(raw);
+    if (raw.trim() !== '' && Number.isFinite(parsed)) {
+      const clamped = Math.min(1, Math.max(0, parsed));
+      setDraft((prev) => ({
+        ...prev,
+        criteria: prev.criteria.map((c: RubricCriterion) => (c.key === key ? { ...c, weight: clamped } : c)),
+      }));
+    }
+  };
+
+  const handleWeightBlur = (key: string) => {
+    const raw = weightInputs[key] ?? '';
+    const parsed = Number.parseFloat(raw);
+    const clamped = Number.isFinite(parsed) ? Math.min(1, Math.max(0, Number(parsed.toFixed(4)))) : 0;
     setDraft((prev) => ({
       ...prev,
-      criteria: prev.criteria.map((c: RubricCriterion) => (c.key === key ? { ...c, weight: Number.isFinite(nextWeight) ? nextWeight : 0 } : c)),
+      criteria: prev.criteria.map((c: RubricCriterion) => (c.key === key ? { ...c, weight: clamped } : c)),
     }));
+    setWeightInputs((prev) => ({ ...prev, [key]: String(clamped) }));
+  };
+
+  const handleSliderWeightChange = (key: string, nextWeight: number) => {
+    const clamped = Number.isFinite(nextWeight) ? Math.min(1, Math.max(0, Number(nextWeight.toFixed(4)))) : 0;
+    setDraft((prev) => ({
+      ...prev,
+      criteria: prev.criteria.map((c: RubricCriterion) => (c.key === key ? { ...c, weight: clamped } : c)),
+    }));
+    setWeightInputs((prev) => ({ ...prev, [key]: String(clamped) }));
     setBuilderError(null);
     setBuilderSuccess(null);
   };
 
   const handleNormalize = () => {
     const normalized = normalizeCriterionWeights(draft.criteria.map((c) => c.weight));
-    setDraft((prev) => ({
-      ...prev,
-      criteria: prev.criteria.map((c, idx) => ({ ...c, weight: normalized[idx] ?? c.weight })),
-    }));
+    const nextCriteria = draft.criteria.map((c, idx) => ({ ...c, weight: normalized[idx] ?? c.weight }));
+    setDraft((prev) => ({ ...prev, criteria: nextCriteria }));
+    setWeightInputs(buildWeightInputs(nextCriteria));
     setBuilderError(null);
   };
 
@@ -189,15 +300,24 @@ export function RubricRunsView() {
       setBuilderError(`Criterion weights must sum to 1.00 (currently ${weightSum.toFixed(2)}). Click NORMALIZE.`);
       return;
     }
-    if (!Number.isInteger(draft.deterministicRules.maxOutputChars) || draft.deterministicRules.maxOutputChars < 50) {
+    const trimmedMaxChars = maxCharsInput.trim();
+    const parsedMaxChars = Number.parseInt(trimmedMaxChars, 10);
+    if (!/^\d+$/.test(trimmedMaxChars) || !Number.isInteger(parsedMaxChars) || parsedMaxChars < 50) {
       setBuilderError('Max output chars must be an integer >= 50.');
       return;
     }
     setSaving(true);
     try {
-      const created = await actions.createRubric({ ...draft, name: draft.name.trim() }, andRun);
+      const created = await actions.createRubric(
+        {
+          ...draft,
+          name: draft.name.trim(),
+          deterministicRules: { ...draft.deterministicRules, maxOutputChars: parsedMaxChars },
+        },
+        andRun,
+      );
       setTemplateId(created.id);
-      setDraft(cloneRubricToDraft(created));
+      syncFromRubric(created);
       if (!andRun) setBuilderSuccess(`SAVED ${created.name} v${created.version} (ACTIVE)`);
     } catch (err) {
       setBuilderError(err instanceof ApiClientError ? err.message : 'Failed to save rubric version');
@@ -210,22 +330,29 @@ export function RubricRunsView() {
 
   return (
     <section aria-label="Rubric builder and run comparison" className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-2 gap-3 overflow-y-auto lg:overflow-hidden">
-      <div className="min-h-0 border border-[#1F1F23] bg-[#111113] rounded-[2px] flex flex-col overflow-hidden">
-        <div className="min-h-[38px] px-3 py-1.5 border-b border-[#1F1F23] bg-[#0A0A0B] flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <h2 className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-[#FFFFFF]">03A // VERSIONED RUBRIC BUILDER</h2>
-          <div className="flex items-center gap-1.5">
-            <select
+      <div className="min-h-0 border border-border-subtle bg-surface-1 rounded-ctrl flex flex-col overflow-hidden">
+        <div className="min-h-[36px] px-3 py-1 border-b border-border-subtle bg-well flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <h2 className="font-mono text-[12px] font-semibold uppercase tracking-wide text-text-peak">03A // VERSIONED RUBRIC BUILDER</h2>
+          <div className="flex items-center gap-2">
+            <SelectField
               aria-label="Load existing rubric version"
               value={templateId ?? ''}
               onChange={(e) => handleSelectTemplate(Number(e.target.value))}
-              className="h-[26px] pl-2 pr-6 border border-[#2E2E32] bg-[#050505] rounded-[2px] font-mono text-[10px] text-[#EDEDEF]"
+              className="tabular"
             >
               {state.rubrics.map((r) => (
-                <option key={r.id} value={r.id}>{r.name} · v{r.version}{r.id === state.selectedRubricId ? ' (ACTIVE)' : ''}</option>
+                <option key={r.id} value={r.id}>
+                  {r.name} · v{r.version}{r.id === state.selectedRubricId ? ' (ACTIVE)' : ''}
+                </option>
               ))}
-            </select>
+            </SelectField>
             {templateId !== null && templateId !== state.selectedRubricId && (
-              <button type="button" onClick={() => actions.setSelectedRubricId(templateId)} className="h-[26px] px-2 border border-[#52525B] bg-[#18181B] hover:border-[#FFFFFF] rounded-[2px] font-mono text-[9px] uppercase text-[#FFFFFF]">
+              <button
+                type="button"
+                title="Activate this rubric version for upcoming evaluation runs"
+                onClick={handleUseActive}
+                className="h-[24px] px-2 border border-border-active bg-surface-2 hover:border-text-peak active:brightness-95 rounded-ctrl font-mono text-[10px] uppercase tracking-label text-text-peak transition-colors"
+              >
                 USE ACTIVE
               </button>
             )}
@@ -233,32 +360,38 @@ export function RubricRunsView() {
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto studio-scroll p-3 flex flex-col gap-3">
-          <div className="border border-[#1F1F23] bg-[#0A0A0B] rounded-[2px] p-3 flex flex-col gap-2.5">
+          <div className="border border-border-subtle bg-well rounded-ctrl p-3 flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-[#A1A1AA]">CRITERION WEIGHTS</span>
+              <span className="font-mono text-[10px] font-semibold uppercase tracking-wide text-text-secondary">CRITERION WEIGHTS</span>
               <div className="flex items-center gap-2">
-                <span className={`px-1.5 py-0.5 border rounded-[2px] font-mono text-[9px] tabular ${weightsValid ? 'border-[#2E2E32] bg-[#111113] text-[#EDEDEF]' : 'border-[#FFFFFF] bg-[#FFFFFF] text-[#050505] font-bold'}`}>
+                <span className={`px-1.5 py-0.5 border rounded-ctrl font-mono text-[10px] leading-none tabular ${weightsValid ? 'border-border-interactive bg-surface-1 text-text-primary' : 'border-text-peak bg-text-peak text-void font-bold'}`}>
                   SUM {weightSum.toFixed(2)}
                 </span>
-                <button type="button" onClick={handleNormalize} className="px-2 py-0.5 border border-[#2E2E32] bg-[#18181B] hover:border-[#52525B] rounded-[2px] font-mono text-[9px] uppercase text-[#FFFFFF]">
+                <button
+                  type="button"
+                  title="Normalize criterion weights to sum to 1.00"
+                  onClick={handleNormalize}
+                  className="h-[24px] px-2 border border-border-interactive bg-surface-2 hover:border-border-active active:brightness-95 rounded-ctrl font-mono text-[10px] uppercase tracking-label text-text-peak transition-colors"
+                >
                   NORMALIZE
                 </button>
               </div>
             </div>
 
             {draft.criteria.map((criterion) => (
-              <div key={criterion.key} className="flex flex-col gap-1 border-t border-[#1F1F23] pt-2 first:border-t-0 first:pt-0">
+              <div key={criterion.key} className="flex flex-col gap-1 border-t border-border-subtle pt-2 first:border-t-0 first:pt-0">
                 <div className="flex items-center justify-between gap-2">
-                  <label htmlFor={`weight-${criterion.key}`} className="font-mono text-[11px] text-[#EDEDEF]">{criterion.name}</label>
+                  <label htmlFor={`weight-${criterion.key}`} className="font-mono text-[11px] text-text-primary">{criterion.name}</label>
                   <input
                     id={`weight-${criterion.key}`}
                     type="number"
                     min={0}
                     max={1}
                     step={0.05}
-                    value={criterion.weight}
-                    onChange={(e) => updateCriterionWeight(criterion.key, Number.parseFloat(e.target.value))}
-                    className="w-[72px] h-[24px] px-1.5 border border-[#2E2E32] bg-[#050505] rounded-[2px] font-mono text-[11px] text-[#FFFFFF] text-right tabular"
+                    value={weightInputs[criterion.key] ?? String(criterion.weight)}
+                    onChange={(e) => handleWeightTextChange(criterion.key, e.target.value)}
+                    onBlur={() => handleWeightBlur(criterion.key)}
+                    className="w-[76px] h-[28px] px-2 border border-border-interactive bg-void rounded-ctrl font-mono text-[11px] text-text-peak text-right tabular"
                   />
                 </div>
                 <input
@@ -268,18 +401,18 @@ export function RubricRunsView() {
                   max={1}
                   step={0.01}
                   value={criterion.weight}
-                  onChange={(e) => updateCriterionWeight(criterion.key, Number.parseFloat(e.target.value))}
-                  className="w-full accent-[#FFFFFF]"
+                  onChange={(e) => handleSliderWeightChange(criterion.key, Number.parseFloat(e.target.value))}
+                  className="w-full accent-text-peak"
                 />
               </div>
             ))}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="border border-[#1F1F23] bg-[#0A0A0B] rounded-[2px] p-3 flex flex-col gap-1.5">
+            <div className="border border-border-subtle bg-well rounded-ctrl p-3 flex flex-col gap-1.5">
               <div className="flex items-center justify-between font-mono text-[10px]">
-                <label htmlFor="pass-threshold" className="uppercase tracking-[0.06em] text-[#A1A1AA]">PASS THRESHOLD</label>
-                <span className="text-[#FFFFFF] tabular">{draft.passThreshold.toFixed(2)}</span>
+                <label htmlFor="pass-threshold" className="uppercase tracking-label text-text-secondary">PASS THRESHOLD</label>
+                <span className="text-text-peak tabular">{draft.passThreshold.toFixed(2)}</span>
               </div>
               <input
                 id="pass-threshold"
@@ -287,16 +420,29 @@ export function RubricRunsView() {
                 min={0}
                 max={1}
                 step={0.01}
-                value={draft.passThreshold}
-                onChange={(e) => setDraft((p) => ({ ...p, passThreshold: Math.min(1, Math.max(0, Number.parseFloat(e.target.value) || 0)) }))}
-                className="h-[28px] px-2 border border-[#2E2E32] bg-[#050505] rounded-[2px] font-mono text-[11px] text-[#FFFFFF] tabular"
+                value={passInput}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setPassInput(raw);
+                  const parsed = Number.parseFloat(raw);
+                  if (raw.trim() !== '' && Number.isFinite(parsed)) {
+                    setDraft((p) => ({ ...p, passThreshold: Math.min(1, Math.max(0, parsed)) }));
+                  }
+                }}
+                onBlur={() => {
+                  const parsed = Number.parseFloat(passInput);
+                  const clamped = Number.isFinite(parsed) ? Math.min(1, Math.max(0, parsed)) : 0;
+                  setDraft((p) => ({ ...p, passThreshold: clamped }));
+                  setPassInput(clamped.toFixed(2));
+                }}
+                className="h-[28px] px-2.5 border border-border-interactive bg-void rounded-ctrl font-mono text-[11px] text-text-peak tabular"
               />
             </div>
 
-            <div className="border border-[#1F1F23] bg-[#0A0A0B] rounded-[2px] p-3 flex flex-col gap-1.5">
+            <div className="border border-border-subtle bg-well rounded-ctrl p-3 flex flex-col gap-1.5">
               <div className="flex items-center justify-between font-mono text-[10px]">
-                <label htmlFor="confidence-gate" className="uppercase tracking-[0.06em] text-[#A1A1AA]">CONFIDENCE GATE</label>
-                <span className="text-[#FFFFFF] tabular">{draft.confidenceThreshold.toFixed(2)}</span>
+                <label htmlFor="confidence-gate" className="uppercase tracking-label text-text-secondary">CONFIDENCE GATE</label>
+                <span className="text-text-peak tabular">{draft.confidenceThreshold.toFixed(2)}</span>
               </div>
               <input
                 id="confidence-gate"
@@ -304,18 +450,31 @@ export function RubricRunsView() {
                 min={0}
                 max={1}
                 step={0.01}
-                value={draft.confidenceThreshold}
-                onChange={(e) => setDraft((p) => ({ ...p, confidenceThreshold: Math.min(1, Math.max(0, Number.parseFloat(e.target.value) || 0)) }))}
-                className="h-[28px] px-2 border border-[#2E2E32] bg-[#050505] rounded-[2px] font-mono text-[11px] text-[#FFFFFF] tabular"
+                value={confInput}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setConfInput(raw);
+                  const parsed = Number.parseFloat(raw);
+                  if (raw.trim() !== '' && Number.isFinite(parsed)) {
+                    setDraft((p) => ({ ...p, confidenceThreshold: Math.min(1, Math.max(0, parsed)) }));
+                  }
+                }}
+                onBlur={() => {
+                  const parsed = Number.parseFloat(confInput);
+                  const clamped = Number.isFinite(parsed) ? Math.min(1, Math.max(0, parsed)) : 0;
+                  setDraft((p) => ({ ...p, confidenceThreshold: clamped }));
+                  setConfInput(clamped.toFixed(2));
+                }}
+                className="h-[28px] px-2.5 border border-border-interactive bg-void rounded-ctrl font-mono text-[11px] text-text-peak tabular"
               />
             </div>
           </div>
 
-          <div className="border border-[#1F1F23] bg-[#0A0A0B] rounded-[2px] p-3 flex flex-col gap-2">
-            <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-[#A1A1AA]">STAGE 1 DETERMINISTIC RULES</span>
+          <div className="border border-border-subtle bg-well rounded-ctrl p-3 flex flex-col gap-2">
+            <span className="font-mono text-[10px] font-semibold uppercase tracking-wide text-text-secondary">STAGE 1 DETERMINISTIC RULES</span>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {RULE_LABELS.map((rule) => (
-                <label key={rule.key} htmlFor={`rule-${rule.key}`} className="flex items-center gap-2 px-2 py-1.5 border border-[#1F1F23] bg-[#111113] rounded-[2px] cursor-pointer">
+                <label key={rule.key} htmlFor={`rule-${rule.key}`} className="flex items-center gap-2 px-2.5 py-2 border border-border-subtle bg-surface-1 hover:border-border-interactive rounded-ctrl cursor-pointer transition-colors">
                   <input
                     id={`rule-${rule.key}`}
                     type="checkbox"
@@ -323,36 +482,52 @@ export function RubricRunsView() {
                     onChange={(e) =>
                       setDraft((p) => ({ ...p, deterministicRules: { ...p.deterministicRules, [rule.key]: e.target.checked } }))
                     }
-                    className="accent-[#FFFFFF]"
+                    className="accent-text-peak"
                   />
-                  <span className="text-[11px] text-[#EDEDEF]">{rule.label}</span>
+                  <span className="text-[12px] text-text-primary">{rule.label}</span>
                 </label>
               ))}
             </div>
             <div className="flex items-center justify-between gap-2 pt-1">
-              <label htmlFor="max-output-chars" className="font-mono text-[10px] uppercase tracking-[0.06em] text-[#A1A1AA]">MAX OUTPUT CHARS</label>
+              <label htmlFor="max-output-chars" className="font-mono text-[10px] uppercase tracking-label text-text-secondary">MAX OUTPUT CHARS</label>
               <input
                 id="max-output-chars"
                 type="number"
                 min={50}
                 step={50}
-                value={draft.deterministicRules.maxOutputChars}
-                onChange={(e) =>
+                value={maxCharsInput}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setMaxCharsInput(raw);
+                  setBuilderError(null);
+                  setBuilderSuccess(null);
+                  const parsed = Number.parseInt(raw, 10);
+                  if (raw.trim() !== '' && Number.isFinite(parsed)) {
+                    setDraft((p) => ({
+                      ...p,
+                      deterministicRules: { ...p.deterministicRules, maxOutputChars: parsed },
+                    }));
+                  }
+                }}
+                onBlur={() => {
+                  const parsed = Number.parseInt(maxCharsInput, 10);
+                  const clamped = Number.isFinite(parsed) ? Math.max(50, parsed) : 50;
                   setDraft((p) => ({
                     ...p,
-                    deterministicRules: { ...p.deterministicRules, maxOutputChars: Number.parseInt(e.target.value, 10) || 0 },
-                  }))
-                }
-                className="w-[100px] h-[26px] px-2 border border-[#2E2E32] bg-[#050505] rounded-[2px] font-mono text-[11px] text-[#FFFFFF] text-right tabular"
+                    deterministicRules: { ...p.deterministicRules, maxOutputChars: clamped },
+                  }));
+                  setMaxCharsInput(String(clamped));
+                }}
+                className="w-[100px] h-[28px] px-2.5 border border-border-interactive bg-void rounded-ctrl font-mono text-[11px] text-text-peak text-right tabular"
               />
             </div>
           </div>
 
-          <div className="border border-[#1F1F23] bg-[#0A0A0B] rounded-[2px] p-3 flex items-center justify-between gap-3">
+          <div className="border border-border-subtle bg-well rounded-ctrl p-3 flex items-center justify-between gap-3">
             <div>
-              <div className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[#FFFFFF]">AUTO-REJECT HIGH CONFIDENCE FAILURES</div>
-              <p className="text-[11px] text-[#A1A1AA] mt-0.5">
-                {draft.autoRejectHighConfidence ? 'ON: High-confidence low scores route directly to auto_rejected.' : 'OFF (Default Safe): High-confidence low scores still escalate to needs_review.'}
+              <div className="font-mono text-[10px] font-semibold uppercase tracking-label text-text-peak">AUTO-REJECT HIGH CONFIDENCE FAILURES</div>
+              <p className="text-[12px] text-text-secondary mt-0.5">
+                {draft.autoRejectHighConfidence ? 'ON: High-confidence low scores route directly to auto-reject.' : 'OFF (Default Safe): High-confidence low scores still escalate to HITL review queue.'}
               </p>
             </div>
             <button
@@ -361,93 +536,182 @@ export function RubricRunsView() {
               aria-checked={draft.autoRejectHighConfidence}
               aria-label="Toggle auto reject high confidence"
               onClick={() => setDraft((p) => ({ ...p, autoRejectHighConfidence: !p.autoRejectHighConfidence }))}
-              className={`h-[28px] px-2.5 rounded-[2px] font-mono text-[10px] font-bold uppercase border shrink-0 ${draft.autoRejectHighConfidence ? 'border-[#FFFFFF] bg-[#FFFFFF] text-[#050505]' : 'border-[#2E2E32] bg-[#18181B] text-[#EDEDEF]'}`}
+              className="inline-flex items-center gap-2 shrink-0"
             >
-              {draft.autoRejectHighConfidence ? 'ON' : 'OFF'}
+              <span className={`font-mono text-[10px] uppercase tracking-label tabular ${draft.autoRejectHighConfidence ? 'text-text-peak font-semibold' : 'text-text-muted'}`}>
+                {draft.autoRejectHighConfidence ? 'ON' : 'OFF'}
+              </span>
+              <span
+                aria-hidden="true"
+                className={`relative w-[40px] h-[24px] p-1 border rounded-ctrl transition-colors flex items-center ${
+                  draft.autoRejectHighConfidence
+                    ? 'border-border-active bg-surface-2'
+                    : 'border-text-muted bg-void'
+                }`}
+              >
+                <span
+                  className={`w-[16px] h-[16px] rounded-ctrl transition-transform ${
+                    draft.autoRejectHighConfidence
+                      ? 'translate-x-[16px] bg-text-peak'
+                      : 'translate-x-0 bg-text-muted'
+                  }`}
+                />
+              </span>
             </button>
           </div>
 
-          {builderError && <div role="alert" className="px-2.5 py-1.5 border border-[#FFFFFF] bg-[#18181B] rounded-[2px] font-mono text-[10px] text-[#FFFFFF]">◆ {builderError}</div>}
-          {builderSuccess && <div className="px-2.5 py-1.5 border border-[#52525B] bg-[#18181B] rounded-[2px] font-mono text-[10px] text-[#FFFFFF]">■ {builderSuccess}</div>}
+          {builderError && <div role="alert" className="px-2.5 py-1.5 border border-text-peak bg-surface-2 rounded-ctrl font-mono text-[10px] text-text-peak">◆ {builderError}</div>}
+          {builderSuccess && <div role="status" className="px-2.5 py-1.5 border border-border-active bg-surface-2 rounded-ctrl font-mono text-[10px] text-text-peak tabular">■ {builderSuccess}</div>}
 
           <div className="flex flex-wrap items-center justify-end gap-2 pt-1 mt-auto">
-            <button type="button" disabled={saving || !weightsValid} onClick={() => void handleSave(false)} className="h-[30px] px-3 border border-[#52525B] bg-[#18181B] hover:border-[#FFFFFF] rounded-[2px] font-mono text-[10px] uppercase tracking-[0.06em] text-[#FFFFFF] disabled:opacity-50">
+            <button
+              type="button"
+              disabled={saving || !weightsValid}
+              onClick={() => void handleSave(false)}
+              className="h-[32px] px-3 border border-border-active bg-surface-2 hover:border-text-peak active:brightness-95 rounded-ctrl font-mono text-[10px] uppercase tracking-label text-text-peak tabular disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+            >
               SAVE VERSION (v{nextVersion})
             </button>
-            <button type="button" disabled={saving || !weightsValid || state.isRunning} onClick={() => void handleSave(true)} className="h-[30px] px-3.5 bg-[#FFFFFF] text-[#050505] hover:bg-[#EDEDEF] rounded-[2px] font-mono text-[10px] font-bold uppercase tracking-[0.06em] disabled:opacity-50">
+            <button
+              type="button"
+              disabled={saving || !weightsValid || state.isRunning}
+              onClick={() => void handleSave(true)}
+              className="h-[32px] px-3 bg-text-peak text-void hover:bg-text-primary active:brightness-95 rounded-ctrl font-mono text-[10px] font-bold uppercase tracking-label disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+            >
               SAVE &amp; RUN EVAL
             </button>
           </div>
         </div>
       </div>
 
-      <div className="min-h-0 border border-[#1F1F23] bg-[#111113] rounded-[2px] flex flex-col overflow-hidden">
-        <div className="min-h-[38px] px-3 py-1.5 border-b border-[#1F1F23] bg-[#0A0A0B] flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <h2 className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-[#FFFFFF]">03B // RUN V1 VS RUN V2 COMPARISON</h2>
+      <div className="min-h-0 border border-border-subtle bg-surface-1 rounded-ctrl flex flex-col overflow-hidden">
+        <div className="min-h-[36px] px-3 py-1 border-b border-border-subtle bg-well flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <h2 className="font-mono text-[12px] font-semibold uppercase tracking-wide text-text-peak">03B // RUN V1 VS RUN V2 COMPARISON</h2>
           {comparableRuns.length >= 2 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <select aria-label="Select baseline run" value={baselineId ?? ''} onChange={(e) => setBaselineId(Number(e.target.value))} className="h-[26px] pl-2 pr-5 border border-[#2E2E32] bg-[#050505] rounded-[2px] font-mono text-[10px] text-[#EDEDEF] tabular">
+            <div className="flex flex-wrap items-center gap-2">
+              <SelectField
+                aria-label="Select baseline run"
+                value={baselineId ?? ''}
+                onChange={(e) => setBaselineId(Number(e.target.value))}
+                className="tabular"
+              >
                 {comparableRuns.map((r) => (
-                  <option key={r.id} value={r.id}>BASE RUN-{String(r.id).padStart(3, '0')} (v{r.rubricVersion})</option>
+                  <option key={r.id} value={r.id} disabled={r.id === candidateId}>
+                    BASE RUN-{String(r.id).padStart(3, '0')} (v{r.rubricVersion}){r.id === candidateId ? ' · CAND' : ''}
+                  </option>
                 ))}
-              </select>
-              <span aria-hidden="true" className="font-mono text-[10px] text-[#A1A1AA]">→</span>
-              <select aria-label="Select candidate run" value={candidateId ?? ''} onChange={(e) => setCandidateId(Number(e.target.value))} className="h-[26px] pl-2 pr-5 border border-[#2E2E32] bg-[#050505] rounded-[2px] font-mono text-[10px] text-[#EDEDEF] tabular">
+              </SelectField>
+              <span aria-hidden="true" className="font-mono text-[10px] text-text-secondary">→</span>
+              <SelectField
+                aria-label="Select candidate run"
+                value={candidateId ?? ''}
+                onChange={(e) => setCandidateId(Number(e.target.value))}
+                className="tabular"
+              >
                 {comparableRuns.map((r) => (
-                  <option key={r.id} value={r.id}>CAND RUN-{String(r.id).padStart(3, '0')} (v{r.rubricVersion})</option>
+                  <option key={r.id} value={r.id} disabled={r.id === baselineId}>
+                    CAND RUN-{String(r.id).padStart(3, '0')} (v{r.rubricVersion}){r.id === baselineId ? ' · BASE' : ''}
+                  </option>
                 ))}
-              </select>
+              </SelectField>
             </div>
           )}
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto studio-scroll p-3 flex flex-col gap-3">
           {state.runs.length === 0 ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-2 border border-[#1F1F23] bg-[#0A0A0B] rounded-[2px]">
-              <div className="font-mono text-[11px] uppercase text-[#FFFFFF]">NO RUNS RECORDED YET</div>
-              <p className="text-[12px] text-[#A1A1AA]">Run an evaluation from Pipeline or click SAVE &amp; RUN EVAL to compare rubric iterations.</p>
+            <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-2 border border-border-subtle bg-well rounded-ctrl">
+              <div className="font-mono text-[12px] font-semibold uppercase text-text-peak">NO RUNS RECORDED YET</div>
+              <p className="text-[12px] text-text-secondary">Run an evaluation from Pipeline or click SAVE &amp; RUN EVAL to compare rubric iterations.</p>
             </div>
           ) : comparableRuns.length < 2 ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-2 border border-[#1F1F23] bg-[#0A0A0B] rounded-[2px]">
-              <div className="font-mono text-[11px] uppercase text-[#FFFFFF]">NEED AT LEAST 2 RUNS ON THIS DATASET</div>
-              <p className="text-[12px] text-[#A1A1AA]">
+            <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-2 border border-border-subtle bg-well rounded-ctrl">
+              <div className="font-mono text-[12px] font-semibold uppercase text-text-peak">NEED AT LEAST 2 RUNS ON THIS DATASET</div>
+              <p className="text-[12px] text-text-secondary">
                 {comparisonDataset?.name ?? 'The active dataset'} currently has {comparableRuns.length} run{comparableRuns.length === 1 ? '' : 's'}. Run another evaluation on Pipeline or click SAVE &amp; RUN EVAL to compare rubric iterations.
               </p>
             </div>
+          ) : baselineId === candidateId ? (
+            <div className="p-6 border border-border-subtle bg-well rounded-ctrl font-mono text-[11px] text-text-secondary text-center">
+              SELECT TWO DISTINCT RUNS TO COMPARE
+            </div>
           ) : compareError ? (
-            <div role="alert" className="p-3 border border-[#FFFFFF] bg-[#18181B] rounded-[2px] font-mono text-[11px] text-[#FFFFFF]">◆ {compareError}</div>
+            <div role="alert" className="p-3 border border-text-peak bg-surface-2 rounded-ctrl font-mono text-[11px] text-text-peak">◆ {compareError}</div>
           ) : compareLoading || !c ? (
-            <div className="p-6 border border-[#1F1F23] bg-[#0A0A0B] rounded-[2px] font-mono text-[11px] text-[#A1A1AA] text-center">LOADING RUN COMPARISON...</div>
+            <div className="p-6 border border-border-subtle bg-well rounded-ctrl font-mono text-[11px] text-text-secondary text-center">LOADING RUN COMPARISON...</div>
           ) : (
             <>
               <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-2">
-                <DeltaCard label="PASS RATE Δ" value={formatSignedDelta(c.passRateDelta, '%')} detail={`${(c.baseline.passRate * 100).toFixed(1)}% → ${(c.candidate.passRate * 100).toFixed(1)}%`} />
-                <DeltaCard label="ESCALATION Δ" value={formatSignedDelta(c.escalationRateDelta, '%')} detail={`${(c.baseline.escalationRate * 100).toFixed(1)}% → ${(c.candidate.escalationRate * 100).toFixed(1)}%`} />
-                <DeltaCard label="AGREEMENT Δ" value={formatSignedDelta(c.agreementRateDelta, '%')} detail={`${c.candidate.reviewedCount} REVIEWED`} />
-                <DeltaCard label="OVERRIDE Δ" value={formatSignedDelta(c.overrideRateDelta, '%')} detail={`${c.candidate.overrideCount} OVERRIDES`} />
-                <DeltaCard label="AVG SCORE Δ" value={formatSignedDelta(c.averageScoreDelta, '')} detail={`CONF Δ ${formatSignedDelta(c.candidate.averageConfidence - c.baseline.averageConfidence, '')}`} />
+                <DeltaCard
+                  label="PASS RATE Δ"
+                  value={formatSignedDelta(c.passRateDelta, '%')}
+                  detail={`${(c.baseline.passRate * 100).toFixed(1)}% → ${(c.candidate.passRate * 100).toFixed(1)}%`}
+                  rawDelta={c.passRateDelta}
+                  polarity="higher-better"
+                />
+                <DeltaCard
+                  label="ESCALATION Δ"
+                  value={formatSignedDelta(c.escalationRateDelta, '%')}
+                  detail={`${(c.baseline.escalationRate * 100).toFixed(1)}% → ${(c.candidate.escalationRate * 100).toFixed(1)}%`}
+                  rawDelta={c.escalationRateDelta}
+                  polarity="lower-better"
+                />
+                <DeltaCard
+                  label="AGREEMENT Δ"
+                  value={formatSignedDelta(c.agreementRateDelta, '%')}
+                  detail={`${c.candidate.reviewedCount} REVIEWED`}
+                  rawDelta={c.agreementRateDelta}
+                  polarity="higher-better"
+                />
+                <DeltaCard
+                  label="OVERRIDE Δ"
+                  value={formatSignedDelta(c.overrideRateDelta, '%')}
+                  detail={`${c.candidate.overrideCount} OVERRIDES`}
+                  rawDelta={c.overrideRateDelta}
+                  polarity="lower-better"
+                />
+                <DeltaCard
+                  label="AVG SCORE Δ"
+                  value={formatSignedDelta(c.averageScoreDelta, '')}
+                  detail={`CONF Δ ${formatSignedDelta(c.candidate.averageConfidence - c.baseline.averageConfidence, '')}`}
+                  rawDelta={c.averageScoreDelta}
+                  polarity="higher-better"
+                />
               </div>
 
-              <div className="border border-[#1F1F23] bg-[#0A0A0B] rounded-[2px] flex flex-col min-h-0 flex-1">
-                <div className="h-[32px] px-3 border-b border-[#1F1F23] bg-[#111113] flex items-center justify-between shrink-0">
-                  <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-[#A1A1AA]">PER-ROW ROUTING SHIFTS ({c.routingShifts.length})</span>
+              <div className="border border-border-subtle bg-well rounded-ctrl flex flex-col min-h-0 flex-1">
+                <div className="h-[36px] px-3 border-b border-border-subtle bg-surface-1 flex items-center justify-between shrink-0">
+                  <span className="font-mono text-[10px] font-semibold uppercase tracking-wide text-text-secondary tabular">PER-ROW ROUTING SHIFTS ({c.routingShifts.length})</span>
                   {candidateId !== null && candidateId !== state.activeRunId && (
-                    <button type="button" onClick={() => void actions.selectRunById(candidateId)} className="px-2 py-0.5 border border-[#2E2E32] bg-[#18181B] hover:border-[#52525B] rounded-[2px] font-mono text-[9px] uppercase text-[#FFFFFF]">
+                    <button
+                      type="button"
+                      title="Load candidate run as active telemetry in Pipeline and Queue"
+                      onClick={() => void actions.selectRunById(candidateId)}
+                      className="h-[24px] px-2 border border-border-interactive bg-surface-2 hover:border-border-active active:brightness-95 rounded-ctrl font-mono text-[10px] uppercase tracking-label text-text-peak transition-colors"
+                    >
                       LOAD CANDIDATE ACTIVE
                     </button>
                   )}
                 </div>
-                <div className="flex-1 min-h-[160px] overflow-y-auto studio-scroll divide-y divide-[#1F1F23]">
+                <div className="flex-1 min-h-[160px] overflow-y-auto studio-scroll divide-y divide-border-subtle">
                   {c.routingShifts.length === 0 ? (
-                    <div className="p-4 font-mono text-[11px] text-[#A1A1AA] text-center">NO ROUTING SHIFTS BETWEEN SELECTED RUNS</div>
+                    <div className="p-4 font-mono text-[11px] text-text-secondary text-center">NO ROUTING SHIFTS BETWEEN SELECTED RUNS</div>
                   ) : (
-                    c.routingShifts.map((shift) => (
-                      <div key={shift.rowId} className="px-3 py-2 border-l-2 border-l-[#FFFFFF] bg-[#141417] flex items-center justify-between gap-2 font-mono text-[10px]">
-                        <span className="text-[#FFFFFF] font-semibold tabular shrink-0">{shift.externalRowId ?? `ROW-${shift.rowId}`}</span>
-                        <span className="text-[#EDEDEF] tabular">{ROUTING_SHORT[shift.fromStatus]} → {ROUTING_SHORT[shift.toStatus]}</span>
-                        <span className="text-[#A1A1AA] tabular shrink-0">SCORE Δ {formatSignedDelta(shift.scoreDelta, '')}</span>
-                      </div>
-                    ))
+                    c.routingShifts.map((shift) => {
+                      const regressed = isRegressionShift(shift);
+                      return (
+                        <div
+                          key={shift.rowId}
+                          className={`px-3 py-2 border-l-2 flex items-center justify-between gap-2 font-mono text-[11px] ${
+                            regressed ? 'border-l-text-peak bg-surface-hover' : 'border-l-transparent bg-well hover:bg-surface-hover'
+                          }`}
+                        >
+                          <span className="text-text-peak font-semibold tabular shrink-0">{shift.externalRowId ?? `ROW-${shift.rowId}`}</span>
+                          <span className="text-text-primary tabular">{ROUTING_SHORT[shift.fromStatus]} → {ROUTING_SHORT[shift.toStatus]}</span>
+                          <span className="text-text-secondary tabular shrink-0">SCORE Δ {formatSignedDelta(shift.scoreDelta, '')}</span>
+                        </div>
+                      );
+                    })
                   )}
                 </div>
               </div>
