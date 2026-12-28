@@ -108,4 +108,50 @@ describe('runDeterministicChecks', () => {
     expect(res.passed).toBe(false);
     expect(res.failures[0]?.rule).toBe('bannedPhrases');
   });
+
+  it('supports dot-thousands currency formatting while still flagging invalid fractional precision', () => {
+    for (const validOutput of [
+      'Enterprise bundle starts at $4.500.',
+      'Annual contract value is $15.000.',
+      'Maximum coverage is $1.250.000 per year.',
+      'Invoice total is $15.000,50.',
+      'The cost is $15.000, plus tax.',
+    ]) {
+      const res = runDeterministicChecks(makeRow({ modelOutput: validOutput }), ALL_RULES_ON);
+      expect(res.passed, `Expected "${validOutput}" to pass`).toBe(true);
+    }
+
+    const dotUnitRes = runDeterministicChecks(
+      makeRow({
+        inputText: 'What is the cost for 2 seats at $4.500/seat?',
+        modelOutput: 'Total for 2 seats is $9.000.',
+      }),
+      ALL_RULES_ON,
+    );
+    expect(dotUnitRes.passed).toBe(true);
+
+    const badDotUnitRes = runDeterministicChecks(
+      makeRow({
+        inputText: 'What is the cost for 2 seats at $4.500/seat?',
+        modelOutput: 'Total for 2 seats is $8.500.',
+      }),
+      ALL_RULES_ON,
+    );
+    expect(badDotUnitRes.passed).toBe(false);
+    expect(badDotUnitRes.failures[0]?.rule).toBe('checkArithmeticConsistency');
+
+    for (const invalidOutput of [
+      'Balance is $12.3456.',
+      'Fee is $0.123.',
+      'Micro-charge is $0.125.',
+      'Total is $1,234.567.',
+      'Subtotal is $15.000,500.',
+      'Amount is $1234.500.',
+      'Malformed total is $1.500,25.00.',
+    ]) {
+      const res = runDeterministicChecks(makeRow({ modelOutput: invalidOutput }), ALL_RULES_ON);
+      expect(res.passed, `Expected "${invalidOutput}" to fail`).toBe(false);
+      expect(res.failures[0]?.rule).toBe('checkArithmeticConsistency');
+    }
+  });
 });

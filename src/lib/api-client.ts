@@ -75,12 +75,42 @@ export const fetchRuns = () => apiRequest<{ runs: StudioRunSummary[] }>('/api/ru
 export const fetchRunDetail = (runId: number, signal?: AbortSignal) =>
   apiRequest<StudioRunDetail>(`/api/runs/${runId}`, signal ? { signal } : undefined);
 
+export interface StepEvalRunResult {
+  runId: number;
+  status: 'running' | 'completed' | 'failed';
+  completed: boolean;
+  batchProcessed: number;
+  processedRows: number;
+  totalRows: number;
+  passedCount: number;
+  escalatedCount: number;
+  remainingRows: number;
+}
+
 export const startEvalRun = (payload: {
-  datasetId: number; rubricId: number; mode: EvalMode; paceMs?: number;
+  datasetId: number; rubricId: number; mode: EvalMode; paceMs?: number; chunked?: boolean;
 }) =>
   apiRequest<{
-    run: { runId: number; mode: EvalMode; modelName: string; totalRows: number; status: 'running' };
+    run: {
+      runId: number;
+      mode: EvalMode;
+      modelName: string;
+      totalRows: number;
+      status: 'running';
+      chunked?: boolean;
+    };
   }>('/api/runs', { method: 'POST', body: JSON.stringify(payload) });
+
+export const stepEvalRun = (
+  runId: number,
+  options?: { batchSize?: number },
+  signal?: AbortSignal,
+) =>
+  apiRequest<{ step: StepEvalRunResult }>(`/api/runs/${runId}/step`, {
+    method: 'POST',
+    body: JSON.stringify(options?.batchSize !== undefined ? { batchSize: options.batchSize } : {}),
+    ...(signal ? { signal } : {}),
+  });
 
 export const fetchRubrics = () => apiRequest<{ rubrics: StudioRubric[] }>('/api/rubrics');
 

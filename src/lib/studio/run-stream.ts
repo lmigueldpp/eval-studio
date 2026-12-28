@@ -55,6 +55,51 @@ async function registerBackgroundTask(promise: Promise<unknown>): Promise<void> 
   }
 }
 
+async function assertRunInputs(
+  db: EvalDb,
+  datasetId: number,
+  rubricId: number,
+): Promise<void> {
+  if (!(await db.get(`SELECT id FROM datasets WHERE id = ?`, [datasetId]))) {
+    throw new StudioHttpError(404, `Dataset ${datasetId} not found`);
+  }
+  if (!(await db.get(`SELECT id FROM rubrics WHERE id = ?`, [rubricId]))) {
+    throw new StudioHttpError(404, `Rubric ${rubricId} not found`);
+  }
+  const countRow = await db.get<{ count: number }>(
+    `SELECT COUNT(*) AS count FROM dataset_rows WHERE dataset_id = ?`,
+    [datasetId],
+  );
+  if ((countRow?.count ?? 0) === 0) {
+    throw new StudioHttpError(400, `Dataset ${datasetId} has no rows to evaluate`);
+  }
+}
+
+export async function startChunkedEvalRun(
+  db: EvalDb,
+  options: {
+    datasetId: number;
+    rubricId: number;
+    mode: EvalMode;
+    modelName?: string;
+    apiKey?: string;
+  },
+) {
+  await assertRunInputs(db, options.datasetId, options.rubricId);
+  if (options.mode === 'gemini') {
+    await resolveGeminiApiKey(options.apiKey);
+  }
+  const pending = await createPendingEvalRun(db, options);
+  return {
+    runId: pending.runId,
+    mode: options.mode,
+    modelName: pending.modelName,
+    totalRows: pending.totalRows,
+    status: 'running' as const,
+    chunked: true as const,
+  };
+}
+
 export async function startEvalRunAsync(
   db: EvalDb,
   options: {
@@ -67,19 +112,7 @@ export async function startEvalRunAsync(
     generateContent?: GeminiGenerateContentFn;
   },
 ) {
-  if (!(await db.get(`SELECT id FROM datasets WHERE id = ?`, [options.datasetId]))) {
-    throw new StudioHttpError(404, `Dataset ${options.datasetId} not found`);
-  }
-  if (!(await db.get(`SELECT id FROM rubrics WHERE id = ?`, [options.rubricId]))) {
-    throw new StudioHttpError(404, `Rubric ${options.rubricId} not found`);
-  }
-  const countRow = await db.get<{ count: number }>(
-    `SELECT COUNT(*) AS count FROM dataset_rows WHERE dataset_id = ?`,
-    [options.datasetId],
-  );
-  if ((countRow?.count ?? 0) === 0) {
-    throw new StudioHttpError(400, `Dataset ${options.datasetId} has no rows to evaluate`);
-  }
+  await assertRunInputs(db, options.datasetId, options.rubricId);
 
   const channels = getChannels();
   pruneFinishedChannels(channels);

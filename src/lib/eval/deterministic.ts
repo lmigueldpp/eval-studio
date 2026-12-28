@@ -51,21 +51,35 @@ const REFUND_NEGATION_PATTERN =
 const REFUND_DAY_LIMIT_PATTERN = /(?:within|up to|limited to)\s+(\d+)\s+(?:calendar\s+)?days?\b/i;
 const DAYS_MENTION_PATTERN = /\b(\d+)\s+(?:calendar\s+)?days?\b/gi;
 
-const INLINE_EQUATION_PATTERN =
-  /(\$?\d[\d,]*(?:\.\d+)?)\s*(?:\*|×|x)\s*(\d+(?:\.\d+)?)\s*=\s*(\$?\d[\d,]*(?:\.\d+)?)/gi;
-const UNIT_PRICE_PATTERN =
-  /\$(\d[\d,]*(?:\.\d+)?)\s*(?:\/\s*(?:seat|user|license|unit|month)|per\s+(?:seat|user|license|unit)|each)\b/i;
+const DOT_THOUSANDS_PATTERN = /^[1-9]\d{0,2}(?:\.\d{3})+(?:,\d{1,2})?$/;
+const US_CURRENCY_PATTERN = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/;
+const CURRENCY_TOKEN_SRC = '(?:[1-9]\\d{0,2}(?:\\.\\d{3})+(?![\\d.])(?:,\\d+)?(?!\\d|,\\d|\\.\\d)|\\d+(?:[.,]\\d+)*)';
+
+const INLINE_EQUATION_PATTERN = new RegExp(
+  `(\\$?${CURRENCY_TOKEN_SRC})\\s*(?:\\*|×|x)\\s*(${CURRENCY_TOKEN_SRC})\\s*=\\s*(\\$?${CURRENCY_TOKEN_SRC})`,
+  'gi',
+);
+const UNIT_PRICE_PATTERN = new RegExp(
+  `\\$(${CURRENCY_TOKEN_SRC})\\s*(?:\\/\\s*(?:seat|user|license|unit|month)|per\\s+(?:seat|user|license|unit)|each)\\b`,
+  'i',
+);
 const UNIT_PRICE_SUFFIX_PATTERN =
   /^\s*(?:\/\s*(?:seat|user|license|unit|month)|per\s+(?:seat|user|license|unit)|each)\b/i;
 const QUANTITY_PATTERN =
   /\b(?<!under\s)(?<!over\s)(?<!above\s)(?<!below\s)(?<!from\s)(?<!to\s)(\d+)\s+(?:[a-z]+\s+){0,2}?(?:seats?|users?|licenses?|accounts?|units?|items?)\b/i;
-const DOLLAR_AMOUNT_PATTERN = /\$(\d[\d,]*(?:\.\d+)?)/g;
+const DOLLAR_AMOUNT_PATTERN = new RegExp(`\\$(${CURRENCY_TOKEN_SRC})`, 'g');
 const REFUND_CLAUSE_SPLIT_PATTERN =
   /[.!?\n;]+|\b(?:however|but|although|even\s+though|though|yet|whereas|while|despite)\b/i;
 const REFUND_APPROVAL_PATTERN =
   /\b(?:eligible|qualif(?:y|ies)|approve[ds]?|authorize[ds]?|issue[ds]?|grant(?:ed|s)?|process(?:ed|ing)?|will\s+refund|can\s+refund)\b/i;
 
-const toNum = (token: string): number => Number(token.replace(/[$,]/g, ''));
+const toNum = (token: string): number => {
+  const stripped = token.replace(/^\$/, '');
+  if (DOT_THOUSANDS_PATTERN.test(stripped)) {
+    return Number(stripped.replace(/\./g, '').replace(',', '.'));
+  }
+  return Number(stripped.replace(/,/g, ''));
+};
 
 function checkRefundCompliance(row: EvalRowInput): DeterministicFailure | null {
   const output = row.modelOutput;
@@ -110,7 +124,7 @@ function checkRefundCompliance(row: EvalRowInput): DeterministicFailure | null {
 function checkArithmetic(row: EvalRowInput): DeterministicFailure | null {
   for (const match of row.modelOutput.matchAll(DOLLAR_AMOUNT_PATTERN)) {
     const token = match[1] ?? '';
-    if (/\.\d{3,}$/.test(token)) {
+    if (!DOT_THOUSANDS_PATTERN.test(token) && !US_CURRENCY_PATTERN.test(token)) {
       return {
         rule: 'checkArithmeticConsistency',
         message: `Invalid currency precision: "$${token}" has more than 2 decimal places.`,

@@ -67,7 +67,7 @@ export function LiveRowStream() {
   }
 
   return (
-    <aside aria-label="Live row stream" className="w-full lg:w-[344px] border border-border-subtle bg-well rounded-ctrl flex flex-col min-h-[260px] lg:min-h-0 shrink-0">
+    <aside aria-label="Live row stream" className="w-full lg:w-[376px] border border-border-subtle bg-well rounded-ctrl flex flex-col min-h-[260px] lg:min-h-0 shrink-0">
       <div className="h-[36px] px-3 border-b border-border-subtle bg-surface-1 flex items-center justify-between shrink-0">
         <h2 className="font-mono text-[12px] font-semibold tracking-wide uppercase text-text-primary tabular">
           LIVE ROW STREAM ({filtered.length}/{results.length})
@@ -154,32 +154,39 @@ export function LiveRowStream() {
                 aria-label={`Isolate ${row.externalRowId}, score ${row.totalScore.toFixed(2)}, confidence ${confPct}%, status ${badge.label}`}
                 title={`${row.externalRowId} · Score ${row.totalScore.toFixed(2)} · Confidence ${confPct}% (gate ${thresholdPct}%) · Click to isolate path`}
                 onClick={() => actions.selectRow(row.rowId)}
-                className="relative w-full h-[36px] px-2.5 flex items-center gap-2 text-left transition-colors border border-transparent hover:bg-surface-hover hover:border-border-interactive data-[selected=true]:bg-surface-2 data-[selected=true]:border-border-active"
+                className="relative w-full h-[36px] shrink-0 px-2 flex items-center text-left cursor-pointer transition-colors border border-transparent hover:bg-surface-hover hover:border-border-interactive data-[selected=true]:bg-surface-2 data-[selected=true]:border-border-active"
               >
                 {hasFailRail && (
                   <span aria-hidden="true" className="absolute left-0 inset-y-0 w-[2px] bg-text-peak pointer-events-none" />
                 )}
-                <span className="font-mono text-[11px] text-text-peak tabular shrink-0 w-[56px]">{row.externalRowId}</span>
-                <span className="text-[11px] text-text-secondary truncate flex-1 min-w-0">{row.inputText}</span>
-                <div
-                  title={`Confidence: ${confPct}% (gate ${thresholdPct}%)`}
-                  className="flex items-center gap-1 shrink-0"
-                >
-                  <div aria-hidden="true" className="relative w-[28px] h-[5px] bg-surface-2 border border-border-interactive">
-                    <div className="h-full bg-text-primary" style={{ width: `${confPct}%` }} />
-                    <span className="absolute top-[-1px] bottom-[-1px] w-[1px] bg-text-peak" style={{ left: `${thresholdPct}%` }} />
+                <span className="flex items-center gap-2 w-full h-full min-w-0 overflow-hidden">
+                  <span
+                    title={row.externalRowId}
+                    className="font-mono text-[11px] text-text-peak tabular shrink-0 w-[96px] whitespace-nowrap truncate"
+                  >
+                    {row.externalRowId}
+                  </span>
+                  <span className="text-[11px] text-text-secondary truncate flex-1 min-w-0">{row.inputText}</span>
+                  <div
+                    title={`Confidence: ${confPct}% (gate ${thresholdPct}%)`}
+                    className="flex items-center gap-1 shrink-0"
+                  >
+                    <div aria-hidden="true" className="relative w-[28px] h-[5px] bg-surface-2 border border-border-interactive">
+                      <div className="h-full bg-text-primary" style={{ width: `${confPct}%` }} />
+                      <span className="absolute top-[-1px] bottom-[-1px] w-[1px] bg-text-peak" style={{ left: `${thresholdPct}%` }} />
+                    </div>
+                    <span className="font-mono text-[10px] text-text-muted tabular w-[28px] text-right">{confPct}%</span>
                   </div>
-                  <span className="font-mono text-[10px] text-text-muted tabular w-[28px] text-right">{confPct}%</span>
-                </div>
-                <span
-                  title={`Rubric Total Score: ${row.totalScore.toFixed(2)}`}
-                  className="font-mono text-[11px] font-medium text-text-peak tabular shrink-0 w-[32px] text-right"
-                >
-                  {row.totalScore.toFixed(2)}
-                </span>
-                <span className={`inline-flex items-center justify-center gap-1 px-1.5 py-0.5 rounded-ctrl font-mono text-[10px] leading-none tracking-label shrink-0 w-[56px] ${badge.className}`}>
-                  <span aria-hidden="true">{badge.glyph}</span>
-                  <span className={badge.labelClassName}>{badge.label}</span>
+                  <span
+                    title={`Rubric Total Score: ${row.totalScore.toFixed(2)}`}
+                    className="font-mono text-[11px] font-medium text-text-peak tabular shrink-0 w-[32px] text-right"
+                  >
+                    {row.totalScore.toFixed(2)}
+                  </span>
+                  <span className={`inline-flex items-center justify-center gap-1 px-1.5 py-0.5 rounded-ctrl font-mono text-[10px] leading-none tracking-label shrink-0 w-[56px] ${badge.className}`}>
+                    <span aria-hidden="true">{badge.glyph}</span>
+                    <span className={badge.labelClassName}>{badge.label}</span>
+                  </span>
                 </span>
               </button>
             );
