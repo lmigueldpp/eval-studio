@@ -106,15 +106,16 @@ export function SelectField({
   ...props
 }: SelectFieldProps) {
   const heightClass = size === 'md' ? 'h-[32px]' : 'h-[28px]';
+  const hasMaxWidth = /\bmax-w-/.test(wrapperClassName);
   return (
-    <div className={`relative inline-flex flex-nowrap items-center max-w-full ${wrapperClassName}`}>
+    <div className={`relative inline-flex flex-nowrap items-center ${hasMaxWidth ? '' : 'max-w-full'} ${wrapperClassName}`}>
       <select
-        className={`appearance-none [-webkit-appearance:none] w-full min-w-0 ${heightClass} pl-2.5 pr-7 border border-border-interactive bg-well hover:border-border-active rounded-ctrl font-mono text-[11px] leading-none text-text-primary truncate whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${className}`}
+        className={`appearance-none [-webkit-appearance:none] [background-image:none] w-full min-w-0 ${heightClass} py-0 pl-2.5 pr-7 border border-border-interactive bg-well hover:border-border-active rounded-ctrl font-mono text-[11px] leading-normal text-text-primary truncate whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${className}`}
         {...props}
       >
         {children}
       </select>
-      <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-text-secondary" />
+      <ChevronDown className="pointer-events-none absolute right-2 inset-y-0 my-auto w-3.5 h-3.5 text-text-secondary" />
     </div>
   );
 }

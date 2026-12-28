@@ -146,69 +146,73 @@ export function RubricRunsView() {
     [comparisonDatasetId, state.datasets],
   );
 
-  const [baselineId, setBaselineId] = useState<number | null>(() =>
-    comparableRuns.length >= 2 ? (comparableRuns[1]?.id ?? null) : null,
-  );
-  const [candidateId, setCandidateId] = useState<number | null>(() =>
-    comparableRuns.length >= 2 ? (comparableRuns[0]?.id ?? null) : null,
-  );
+  const [baselineId, setBaselineId] = useState<number | null>(null);
+  const [candidateId, setCandidateId] = useState<number | null>(null);
   const [comparison, setComparison] = useState<StudioRunComparison | null>(null);
   const [compareLoading, setCompareLoading] = useState(false);
   const [compareError, setCompareError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (comparableRuns.length < 2) {
-      setCandidateId(null);
-      setBaselineId(null);
-      return;
+  const effectiveCandidateId = useMemo(() => {
+    if (comparableRuns.length < 2) return null;
+    if (candidateId !== null && comparableRuns.some((r) => r.id === candidateId)) return candidateId;
+    return comparableRuns[0]?.id ?? null;
+  }, [comparableRuns, candidateId]);
+
+  const effectiveBaselineId = useMemo(() => {
+    if (comparableRuns.length < 2 || effectiveCandidateId === null) return null;
+    if (
+      baselineId !== null &&
+      baselineId !== effectiveCandidateId &&
+      comparableRuns.some((r) => r.id === baselineId)
+    ) {
+      return baselineId;
     }
-    const nextCandidate =
-      candidateId !== null && comparableRuns.some((r) => r.id === candidateId)
-        ? candidateId
-        : (comparableRuns[0]?.id ?? null);
-    let nextBaseline =
-      baselineId !== null && comparableRuns.some((r) => r.id === baselineId)
-        ? baselineId
-        : (comparableRuns.find((r) => r.id !== nextCandidate)?.id ?? null);
-    if (nextBaseline === nextCandidate) {
-      nextBaseline = comparableRuns.find((r) => r.id !== nextCandidate)?.id ?? null;
-    }
-    setCandidateId(nextCandidate);
-    setBaselineId(nextBaseline);
-  }, [comparableRuns, baselineId, candidateId]);
+    return comparableRuns.find((r) => r.id !== effectiveCandidateId)?.id ?? null;
+  }, [comparableRuns, baselineId, effectiveCandidateId]);
 
   useEffect(() => {
-    if (comparableRuns.length < 2 || baselineId === null || candidateId === null || baselineId === candidateId) {
+    if (
+      effectiveBaselineId === null ||
+      effectiveCandidateId === null ||
+      effectiveBaselineId === effectiveCandidateId
+    ) {
       setComparison(null);
       setCompareError(null);
       setCompareLoading(false);
       return;
     }
-    const baseRun = comparableRuns.find((r) => r.id === baselineId);
-    const candRun = comparableRuns.find((r) => r.id === candidateId);
-    if (!baseRun || !candRun || baseRun.datasetId !== candRun.datasetId) {
-      setComparison(null);
-      setCompareError(null);
-      setCompareLoading(false);
-      return;
-    }
-    const controller = new AbortController();
+
+    let cancelled = false;
+    let controller: AbortController | null = null;
+
     setCompareLoading(true);
     setCompareError(null);
-    void compareEvalRuns(baselineId, candidateId, controller.signal)
-      .then((res) => {
-        if (!controller.signal.aborted) {
-          setComparison(res);
+
+    // Defer fetch by a microtask so React StrictMode's synchronous mount->cleanup->remount
+    // does not fire and immediately abort an initial GET /api/runs/compare request.
+    queueMicrotask(() => {
+      if (cancelled) return;
+      controller = new AbortController();
+      const signal = controller.signal;
+      void compareEvalRuns(effectiveBaselineId, effectiveCandidateId, signal)
+        .then((res) => {
+          if (!cancelled && !signal.aborted) {
+            setComparison(res);
+            setCompareLoading(false);
+          }
+        })
+        .catch((err) => {
+          if (cancelled || signal.aborted) return;
+          setCompareError(err instanceof Error ? err.message : 'Failed to load run comparison');
           setCompareLoading(false);
-        }
-      })
-      .catch((err) => {
-        if (controller.signal.aborted) return;
-        setCompareError(err instanceof Error ? err.message : 'Failed to load run comparison');
-        setCompareLoading(false);
-      });
-    return () => controller.abort();
-  }, [baselineId, candidateId, comparableRuns]);
+        });
+    });
+
+    return () => {
+      cancelled = true;
+      controller?.abort();
+    };
+  }, [effectiveBaselineId, effectiveCandidateId]);
 
   const weightSum = useMemo(() => draft.criteria.reduce((acc, c) => acc + (Number.isFinite(c.weight) ? c.weight : 0), 0), [draft.criteria]);
   const weightsValid = Math.abs(weightSum - 1) <= 0.001 && draft.criteria.every((c) => Number.isFinite(c.weight) && c.weight > 0);
@@ -326,7 +330,14 @@ export function RubricRunsView() {
     }
   };
 
-  const c = comparison?.comparison;
+  const activeComparison =
+    effectiveBaselineId !== null &&
+    effectiveCandidateId !== null &&
+    comparison?.baseline.id === effectiveBaselineId &&
+    comparison?.candidate.id === effectiveCandidateId
+      ? comparison
+      : null;
+  const c = activeComparison?.comparison;
 
   return (
     <section aria-label="Rubric builder and run comparison" className="flex-1 min-h-0 min-w-0 w-full grid grid-cols-1 lg:grid-cols-2 gap-3 overflow-y-auto lg:overflow-hidden">
@@ -592,28 +603,28 @@ export function RubricRunsView() {
             <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
               <SelectField
                 aria-label="Select baseline run"
-                value={baselineId ?? ''}
+                value={effectiveBaselineId ?? ''}
                 onChange={(e) => setBaselineId(Number(e.target.value))}
                 wrapperClassName="min-w-0 max-w-full"
                 className="tabular"
               >
                 {comparableRuns.map((r) => (
-                  <option key={r.id} value={r.id} disabled={r.id === candidateId}>
-                    BASE RUN-{String(r.id).padStart(3, '0')} (v{r.rubricVersion}){r.id === candidateId ? ' · CAND' : ''}
+                  <option key={r.id} value={r.id} disabled={r.id === effectiveCandidateId}>
+                    BASE RUN-{String(r.id).padStart(3, '0')} (v{r.rubricVersion}){r.id === effectiveCandidateId ? ' · CAND' : ''}
                   </option>
                 ))}
               </SelectField>
               <span aria-hidden="true" className="font-mono text-[10px] text-text-secondary">→</span>
               <SelectField
                 aria-label="Select candidate run"
-                value={candidateId ?? ''}
+                value={effectiveCandidateId ?? ''}
                 onChange={(e) => setCandidateId(Number(e.target.value))}
                 wrapperClassName="min-w-0 max-w-full"
                 className="tabular"
               >
                 {comparableRuns.map((r) => (
-                  <option key={r.id} value={r.id} disabled={r.id === baselineId}>
-                    CAND RUN-{String(r.id).padStart(3, '0')} (v{r.rubricVersion}){r.id === baselineId ? ' · BASE' : ''}
+                  <option key={r.id} value={r.id} disabled={r.id === effectiveBaselineId}>
+                    CAND RUN-{String(r.id).padStart(3, '0')} (v{r.rubricVersion}){r.id === effectiveBaselineId ? ' · BASE' : ''}
                   </option>
                 ))}
               </SelectField>
@@ -634,7 +645,7 @@ export function RubricRunsView() {
                 {comparisonDataset?.name ?? 'The active dataset'} currently has {comparableRuns.length} run{comparableRuns.length === 1 ? '' : 's'}. Run another evaluation on Pipeline or click SAVE &amp; RUN EVAL to compare rubric iterations.
               </p>
             </div>
-          ) : baselineId === candidateId ? (
+          ) : effectiveBaselineId === effectiveCandidateId ? (
             <div className="p-6 border border-border-subtle bg-well rounded-ctrl font-mono text-[11px] text-text-secondary text-center">
               SELECT TWO DISTINCT RUNS TO COMPARE
             </div>
@@ -685,11 +696,11 @@ export function RubricRunsView() {
               <div className="border border-border-subtle bg-well rounded-ctrl flex flex-col min-h-0 min-w-0 flex-1">
                 <div className="min-h-[36px] px-3 py-1 border-b border-border-subtle bg-surface-1 flex flex-wrap items-center justify-between gap-2 shrink-0">
                   <span className="font-mono text-[10px] font-semibold uppercase tracking-wide text-text-secondary tabular">PER-ROW ROUTING SHIFTS ({c.routingShifts.length})</span>
-                  {candidateId !== null && candidateId !== state.activeRunId && (
+                  {effectiveCandidateId !== null && effectiveCandidateId !== state.activeRunId && (
                     <button
                       type="button"
                       title="Load candidate run as active telemetry in Pipeline and Queue"
-                      onClick={() => void actions.selectRunById(candidateId)}
+                      onClick={() => void actions.selectRunById(effectiveCandidateId)}
                       className="h-[24px] px-2 border border-border-interactive bg-surface-2 hover:border-border-active active:brightness-95 rounded-ctrl font-mono text-[10px] uppercase tracking-label text-text-peak transition-colors"
                     >
                       LOAD CANDIDATE ACTIVE

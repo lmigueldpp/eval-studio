@@ -38,7 +38,7 @@ function HudShell() {
                 title="Select active evaluation run"
                 value={state.activeRunId ?? ''}
                 onChange={(e) => void actions.selectRunById(Number(e.target.value))}
-                wrapperClassName="min-w-0 max-w-[172px]"
+                wrapperClassName="min-w-0 max-w-[180px]"
                 className="min-w-[120px] tabular"
               >
                 {activeRunMissingFromList && state.runDetail && (
@@ -62,7 +62,7 @@ function HudShell() {
             disabled={state.isRunning}
             value={state.selectedDatasetId ?? ''}
             onChange={(e) => actions.setSelectedDatasetId(Number(e.target.value))}
-            wrapperClassName="min-w-0 flex-1 max-w-[260px]"
+            wrapperClassName="min-w-0 flex-1 max-w-[296px]"
             className="tabular"
           >
             {state.datasets.length === 0 ? (
