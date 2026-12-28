@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useStudio } from './studio-provider';
-import { readCanvasPalette, useHiDpiCanvas, type CanvasFrameHandler } from './use-hidpi-canvas';
+import { DEFAULT_CANVAS_PALETTE, readCanvasPalette, useHiDpiCanvas, type CanvasFrameHandler } from './use-hidpi-canvas';
 
 function TelemetryCanvas({ label, draw, redrawKey }: { label: string; draw: CanvasFrameHandler; redrawKey: string | number }) {
   const { containerRef, canvasRef, redrawStatic } = useHiDpiCanvas(draw);
@@ -47,7 +47,7 @@ export function BiometricVitals() {
   const passRate = m?.passRate ?? 0, avgScore = m?.averageScore ?? 0, agreementRate = m?.agreementRate ?? null, reviewedCount = m?.reviewedCount ?? 0, overrideCount = m?.overrideCount ?? 0, escalationRate = m?.escalationRate ?? 0, pendingReviewCount = m?.pendingReviewCount ?? 0;
   const totalRows = m?.totalRows ?? runDataset?.rowCount ?? 0, autoApproved = m?.autoApprovedCount ?? 0, humanApproved = m?.humanApprovedCount ?? 0, goldCount = runDataset?.goldCount ?? (autoApproved + humanApproved);
 
-  const paletteRef = useRef(readCanvasPalette());
+  const paletteRef = useRef(DEFAULT_CANVAS_PALETTE);
   useEffect(() => {
     paletteRef.current = readCanvasPalette();
   }, []);

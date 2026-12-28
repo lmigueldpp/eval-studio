@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import { evaluateWithDemoJudge } from './demo-judge';
 import { runDeterministicChecks } from './deterministic';
-import { evaluateWithGeminiJudge, type GeminiGenerateContentFn } from './gemini-judge';
+import { DEFAULT_GEMINI_MODEL, evaluateWithGeminiJudge, type GeminiGenerateContentFn } from './gemini-judge';
 import { parseJudgeJsonString } from './judge-schema';
 import { routeEvaluation } from './router';
 import {
@@ -49,7 +49,7 @@ export function createPendingEvalRun(
     .get(options.datasetId) as { count: number };
   if (countRow.count === 0) throw new Error(`Dataset ${options.datasetId} has no rows to evaluate`);
 
-  const modelName = options.modelName ?? (options.mode === 'demo' ? 'demo-evaluator-v1' : 'gemini-2.5-flash');
+  const modelName = options.modelName ?? (options.mode === 'demo' ? 'demo-evaluator-v1' : DEFAULT_GEMINI_MODEL);
   const runId = db.transaction(() => {
     const info = db
       .prepare(
@@ -167,7 +167,7 @@ export async function executeEvalRun(
   db: Database.Database,
   options: ExecuteEvalRunOptions,
 ): Promise<EvalRunSummary> {
-  const modelName = options.modelName ?? (options.mode === 'demo' ? 'demo-evaluator-v1' : 'gemini-2.5-flash');
+  const modelName = options.modelName ?? (options.mode === 'demo' ? 'demo-evaluator-v1' : DEFAULT_GEMINI_MODEL);
   const paceMs =
     options.paceMs !== undefined && Number.isFinite(options.paceMs)
       ? Math.min(2000, Math.max(0, Math.trunc(options.paceMs)))

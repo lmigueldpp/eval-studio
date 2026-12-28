@@ -107,9 +107,9 @@ export function SelectField({
 }: SelectFieldProps) {
   const heightClass = size === 'md' ? 'h-[32px]' : 'h-[28px]';
   return (
-    <div className={`relative inline-flex flex-nowrap items-center ${wrapperClassName}`}>
+    <div className={`relative inline-flex flex-nowrap items-center max-w-full ${wrapperClassName}`}>
       <select
-        className={`appearance-none w-full min-w-0 ${heightClass} pl-2.5 pr-7 border border-border-interactive bg-well hover:border-border-active rounded-ctrl font-mono text-[11px] leading-none text-text-primary truncate whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${className}`}
+        className={`appearance-none [-webkit-appearance:none] w-full min-w-0 ${heightClass} pl-2.5 pr-7 border border-border-interactive bg-well hover:border-border-active rounded-ctrl font-mono text-[11px] leading-none text-text-primary truncate whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${className}`}
         {...props}
       >
         {children}
