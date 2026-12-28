@@ -77,7 +77,19 @@ function resolveStageEdge(ev: Extract<PipelineStageEvent, { type: 'row_stage' }>
   return { edgeId: null, tone };
 }
 
+const POLL_INTERVAL_MS = 1200;
+const RUN_SAFETY_TIMEOUT_MS = 90_000;
+
+function isActiveRunStatus(status: string | undefined): boolean {
+  return status === 'running' || status === 'pending';
+}
+
 export function StudioProvider({ initialData, children }: { initialData: StudioInitialData; children: ReactNode }) {
+  const initialActiveRun =
+    initialData.initialRunDetail && isActiveRunStatus(initialData.initialRunDetail.run.status)
+      ? initialData.initialRunDetail.run
+      : null;
+
   const [activeView, setActiveView] = useState<StudioView>('pipeline');
   const [datasets, setDatasets] = useState<StudioDataset[]>(initialData.datasets);
   const [rubrics, setRubrics] = useState<StudioRubric[]>(initialData.rubrics);
@@ -91,9 +103,15 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
   const [statusFilter, setStatusFilter] = useState<RowStatusFilter>('all');
   const [rangeFilter, setRangeFilter] = useState<RowRangeFilter>('all');
   const [streamCollapsed, setStreamCollapsed] = useState(false);
-  const [isRunning, setIsRunning] = useState(false);
-  const [streamRunId, setStreamRunId] = useState<number | null>(null);
-  const [liveStatusMessage, setLiveStatusMessage] = useState(initialData.initialRunDetail ? `RUN-${String(initialData.initialRunDetail.run.id).padStart(3, '0')} READY` : 'READY TO RUN EVALUATION');
+  const [isRunning, setIsRunning] = useState(Boolean(initialActiveRun));
+  const [streamRunId, setStreamRunId] = useState<number | null>(initialActiveRun ? initialActiveRun.id : null);
+  const [liveStatusMessage, setLiveStatusMessage] = useState(
+    initialActiveRun
+      ? `EVALUATING ${initialData.initialRunDetail!.results.length}/${initialActiveRun.totalRows} ROWS...`
+      : initialData.initialRunDetail
+        ? `RUN-${String(initialData.initialRunDetail.run.id).padStart(3, '0')} READY`
+        : 'READY TO RUN EVALUATION',
+  );
   const [activeStage, setActiveStage] = useState<string | null>(null);
   const [packetSignals, setPacketSignals] = useState<PacketSignal[]>([]);
   const [auditCount, setAuditCount] = useState(initialData.auditCount);
@@ -103,7 +121,7 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
 
   const seqRef = useRef(0);
   const selectSeqRef = useRef(0);
-  const isRunningRef = useRef(false);
+  const isRunningRef = useRef(Boolean(initialActiveRun));
   const activeRunIdRef = useRef<number | null>(activeRunId);
   const streamRunIdRef = useRef<number | null>(streamRunId);
   const keyStateRef = useRef({ commandPaletteOpen, intakeOpen });
@@ -148,14 +166,120 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
 
   useEffect(() => {
     if (streamRunId === null) return;
-    let closed = false;
+    let disposed = false;
     let errorRetries = 0;
-    const es = new EventSource(`/api/runs/${streamRunId}/stream`);
+    let sseHealthy = true;
+    let pollTimer: ReturnType<typeof setTimeout> | undefined;
+    let pollAbort: AbortController | null = null;
+    let lastPolledCount = -1;
+    let lastPolledStatus = '';
+    let es: EventSource | null = null;
+
+    const stopTracking = (clearStage: boolean) => {
+      if (disposed) return;
+      disposed = true;
+      if (pollTimer !== undefined) {
+        clearTimeout(pollTimer);
+        pollTimer = undefined;
+      }
+      clearTimeout(safetyTimer);
+      pollAbort?.abort();
+      pollAbort = null;
+      es?.close();
+      es = null;
+      isRunningRef.current = false;
+      setIsRunning(false);
+      setStreamRunId(null);
+      streamRunIdRef.current = null;
+      if (clearStage && activeRunIdRef.current === streamRunId) {
+        setActiveStage(null);
+      }
+    };
+
+    const safetyTimer = setTimeout(() => {
+      if (disposed) return;
+      const viewingStreamRun = activeRunIdRef.current === streamRunId;
+      stopTracking(true);
+      setErrorMessage(`RUN-${String(streamRunId).padStart(3, '0')} timed out waiting for completion after 90s.`);
+      if (viewingStreamRun) {
+        setLiveStatusMessage(`RUN-${String(streamRunId).padStart(3, '0')} TIMED OUT`);
+      }
+      void fetchRunDetail(streamRunId)
+        .then((detail) => {
+          if (activeRunIdRef.current === streamRunId) {
+            setRunDetail(detail);
+          }
+        })
+        .catch(() => {});
+    }, RUN_SAFETY_TIMEOUT_MS);
+
+    const schedulePoll = (delayMs = POLL_INTERVAL_MS) => {
+      if (disposed) return;
+      if (pollTimer !== undefined) clearTimeout(pollTimer);
+      pollTimer = setTimeout(() => {
+        void pollOnce();
+      }, delayMs);
+    };
+
+    const pollOnce = async () => {
+      if (disposed) return;
+      pollAbort?.abort();
+      const controller = new AbortController();
+      pollAbort = controller;
+      try {
+        const detail = await fetchRunDetail(streamRunId, controller.signal);
+        if (disposed || controller.signal.aborted) return;
+
+        const viewingStreamRun = activeRunIdRef.current === streamRunId;
+        const rowCountChanged = detail.results.length !== lastPolledCount;
+        const statusChanged = detail.run.status !== lastPolledStatus;
+        lastPolledCount = detail.results.length;
+        lastPolledStatus = detail.run.status;
+
+        if (viewingStreamRun && (rowCountChanged || statusChanged)) {
+          setRunDetail(detail);
+          setSelectedRowId((prev) => (prev !== null && detail.results.some((r) => r.rowId === prev) ? prev : null));
+          if (isActiveRunStatus(detail.run.status) && (!sseHealthy || detail.results.length > 0)) {
+            setLiveStatusMessage(`EVALUATING ${detail.results.length}/${detail.run.totalRows} ROWS...`);
+          }
+        }
+
+        if (detail.run.status === 'completed') {
+          stopTracking(true);
+          if (viewingStreamRun) {
+            setLiveStatusMessage(`RUN-${String(detail.run.id).padStart(3, '0')} COMPLETE · ${detail.run.passedCount}/${detail.run.totalRows} PASS · ${detail.run.escalatedCount} ESC`);
+          }
+          void syncAfterRun(streamRunId);
+          return;
+        }
+
+        if (detail.run.status === 'failed') {
+          stopTracking(true);
+          setErrorMessage(`Evaluation run RUN-${String(detail.run.id).padStart(3, '0')} failed`);
+          if (viewingStreamRun) {
+            setLiveStatusMessage(`RUN-${String(detail.run.id).padStart(3, '0')} FAILED`);
+          }
+          void syncAfterRun(streamRunId);
+          return;
+        }
+      } catch (err) {
+        if (disposed || (err instanceof DOMException && err.name === 'AbortError')) return;
+        // Tolerate transient poll errors and keep retrying until terminal status or 90s timeout
+      }
+      schedulePoll(POLL_INTERVAL_MS);
+    };
+
+    schedulePoll(POLL_INTERVAL_MS);
+
+    es = new EventSource(`/api/runs/${streamRunId}/stream`, { withCredentials: true });
     es.onopen = () => {
       errorRetries = 0;
+      sseHealthy = true;
     };
     es.onmessage = (msg) => {
+      if (disposed) return;
       errorRetries = 0;
+      sseHealthy = true;
       let parsed: RunStreamPayload;
       try { parsed = JSON.parse(msg.data) as RunStreamPayload; } catch { return; }
       const viewingStreamRun = activeRunIdRef.current === streamRunId;
@@ -176,52 +300,38 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
           setPacketSignals((prev) => [...prev.slice(-28), { seq, edgeId: resolved.edgeId as string, externalRowId: parsed.externalRowId, tone: resolved.tone }]);
         }
       } else if (parsed.type === 'run_completed') {
-        closed = true;
-        isRunningRef.current = false;
-        setIsRunning(false);
-        setStreamRunId(null);
-        streamRunIdRef.current = null;
+        stopTracking(true);
         if (viewingStreamRun) {
-          setActiveStage(null);
           setLiveStatusMessage(`RUN-${String(parsed.runId).padStart(3, '0')} COMPLETE · ${parsed.passedCount}/${parsed.totalRows} PASS · ${parsed.escalatedCount} ESC`);
         }
-        es.close();
         void syncAfterRun(parsed.runId);
       } else if (parsed.type === 'run_error') {
-        closed = true;
-        isRunningRef.current = false;
-        setIsRunning(false);
-        setStreamRunId(null);
-        streamRunIdRef.current = null;
+        stopTracking(true);
         setErrorMessage(parsed.error);
         if (viewingStreamRun) {
-          setActiveStage(null);
           setLiveStatusMessage(`RUN-${String(parsed.runId).padStart(3, '0')} FAILED`);
         }
-        es.close();
         void syncAfterRun(parsed.runId);
       }
     };
     es.onerror = () => {
-      if (closed) return;
+      if (disposed || !es) return;
       if (es.readyState === EventSource.CONNECTING && errorRetries < 2) {
         errorRetries += 1;
         return;
       }
-      closed = true;
+      // Keep tracking active; close broken SSE and rely on the 1200ms poller until terminal status.
+      sseHealthy = false;
       es.close();
-      isRunningRef.current = false;
-      setIsRunning(false);
-      setStreamRunId(null);
-      streamRunIdRef.current = null;
-      if (activeRunIdRef.current === streamRunId) {
-        setActiveStage(null);
-      }
-      void syncAfterRun(streamRunId);
+      es = null;
+      schedulePoll(200);
     };
     return () => {
-      closed = true;
-      es.close();
+      disposed = true;
+      if (pollTimer !== undefined) clearTimeout(pollTimer);
+      clearTimeout(safetyTimer);
+      pollAbort?.abort();
+      es?.close();
     };
   }, [streamRunId, syncAfterRun]);
 

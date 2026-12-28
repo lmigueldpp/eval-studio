@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { getDb } from '@/lib/db/client';
+import { resolveGeminiApiKey } from '@/lib/eval/gemini-judge';
 import { handleRouteError, jsonOk, parseJsonBody } from '@/lib/studio/http';
 import { listRuns } from '@/lib/studio/queries';
 import { startEvalRunAsync } from '@/lib/studio/run-stream';
@@ -28,7 +29,8 @@ export async function POST(request: Request) {
     const body = await parseJsonBody(request);
     const parsed = StartRunSchema.parse(body);
     const db = await getDb();
-    const run = await startEvalRunAsync(db, parsed);
+    const apiKey = parsed.mode === 'gemini' ? await resolveGeminiApiKey() : undefined;
+    const run = await startEvalRunAsync(db, { ...parsed, apiKey });
     return jsonOk({ run }, 202);
   } catch (err) {
     return handleRouteError(err);

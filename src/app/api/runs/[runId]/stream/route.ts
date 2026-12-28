@@ -18,12 +18,17 @@ export async function GET(
     let unsubscribe = () => {};
     let closed = false;
     let cleanup = () => {};
+    let pingInterval: ReturnType<typeof setInterval> | undefined;
 
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         const closeStream = () => {
           if (closed) return;
           closed = true;
+          if (pingInterval !== undefined) {
+            clearInterval(pingInterval);
+            pingInterval = undefined;
+          }
           request.signal.removeEventListener('abort', closeStream);
           unsubscribe();
           try {
@@ -40,6 +45,23 @@ export async function GET(
         }
 
         request.signal.addEventListener('abort', closeStream, { once: true });
+
+        // Flush initial comment immediately so Cloudflare proxies send headers without buffering
+        try {
+          controller.enqueue(encoder.encode(': connected\n\n'));
+        } catch {
+          closeStream();
+          return;
+        }
+
+        pingInterval = setInterval(() => {
+          if (closed) return;
+          try {
+            controller.enqueue(encoder.encode(': ping\n\n'));
+          } catch {
+            closeStream();
+          }
+        }, 5000);
 
         unsubscribe = attach(
           (event) => {
