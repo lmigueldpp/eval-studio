@@ -284,12 +284,7 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
     if (!datasetId || !rubricId) { setErrorMessage('Select or seed a dataset and rubric before running an evaluation.'); return; }
     isRunningRef.current = true;
     selectSeqRef.current += 1;
-    activeRunIdRef.current = null;
     setErrorMessage(null);
-    setActiveStage(null);
-    setPacketSignals([]);
-    setSelectedRowId(null);
-    setRunDetail(null);
     setIsRunning(true);
     setLiveStatusMessage(`STARTING ${mode.toUpperCase()} RUN...`);
     try {
@@ -298,6 +293,9 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
       const rubricObj = rubrics.find((r) => r.id === rubricId);
       activeRunIdRef.current = run.runId;
       streamRunIdRef.current = run.runId;
+      setActiveStage(null);
+      setPacketSignals([]);
+      setSelectedRowId(null);
       setActiveRunId(run.runId);
       if (rubricObj) {
         setRunDetail({
@@ -339,6 +337,8 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
           },
           results: [],
         });
+      } else {
+        setRunDetail(null);
       }
       setStreamRunId(run.runId);
     } catch (err) {
