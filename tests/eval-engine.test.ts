@@ -4,7 +4,7 @@ import { createMemoryDb } from '@/lib/db/client';
 import { evaluateWithDemoJudge } from '@/lib/eval/demo-judge';
 import { evaluateWithGeminiJudge, resolveGeminiApiKey } from '@/lib/eval/gemini-judge';
 import { JudgeOutputSchema, parseJudgeJsonString } from '@/lib/eval/judge-schema';
-import { executeEvalRun } from '@/lib/eval/runner';
+import { createPendingEvalRun, executeEvalRun, stepEvalRun } from '@/lib/eval/runner';
 import { DeterministicRulesConfigSchema, parseRubricRow, RubricCriterionSchema, type PipelineStageEvent } from '@/lib/eval/types';
 import { seedEnterpriseRag } from '@/lib/seed/enterprise-rag';
 
@@ -289,5 +289,117 @@ describe('Hybrid Eval Engine (Demo Mode + Gemini Adapter)', () => {
       passed_count: summary.passedCount,
       escalated_count: summary.escalatedCount,
     });
+  });
+
+  it('completes a 66-row run across 4 stepped batches (20, 20, 20, 6) and treats re-stepping a completed run as a no-op', async () => {
+    const db = await createMemoryDb();
+    dbs.push(db);
+    const { rubricId } = await seedEnterpriseRag(db);
+
+    const ds = await db.get<{ id: number }>(
+      `INSERT INTO datasets (name, description, source_type, row_count)
+       VALUES ('Chunked 66', '66-row test dataset', 'jsonl', 66) RETURNING id`,
+    );
+    const datasetId = ds!.id;
+    await db.batch(
+      Array.from({ length: 66 }, (_, idx) => ({
+        sql: `INSERT INTO dataset_rows (dataset_id, external_row_id, input_text, context_text, model_output)
+              VALUES (?, ?, ?, ?, ?)`,
+        params: [
+          datasetId,
+          `CHK-${String(idx + 1).padStart(3, '0')}`,
+          'How do I enable SAML SSO?',
+          'Configure SAML 2.0 SSO under Settings -> Security.',
+          idx % 11 === 0
+            ? 'Contact alice@personal.com for SSO.'
+            : 'Configure SAML 2.0 SSO under Settings -> Security.',
+        ],
+      })),
+    );
+
+    const pending = await createPendingEvalRun(db, { datasetId, rubricId, mode: 'demo' });
+    expect(pending.totalRows).toBe(66);
+
+    const s1 = await stepEvalRun(db, { runId: pending.runId, batchSize: 20 });
+    expect(s1).toMatchObject({
+      runId: pending.runId,
+      status: 'running',
+      completed: false,
+      batchProcessed: 20,
+      processedRows: 20,
+      totalRows: 66,
+      remainingRows: 46,
+    });
+
+    const s2 = await stepEvalRun(db, { runId: pending.runId, batchSize: 20 });
+    expect(s2).toMatchObject({ status: 'running', completed: false, batchProcessed: 20, processedRows: 40, remainingRows: 26 });
+
+    const s3 = await stepEvalRun(db, { runId: pending.runId, batchSize: 20 });
+    expect(s3).toMatchObject({ status: 'running', completed: false, batchProcessed: 20, processedRows: 60, remainingRows: 6 });
+
+    const s4 = await stepEvalRun(db, { runId: pending.runId, batchSize: 20 });
+    expect(s4).toMatchObject({
+      runId: pending.runId,
+      status: 'completed',
+      completed: true,
+      batchProcessed: 6,
+      processedRows: 66,
+      totalRows: 66,
+      remainingRows: 0,
+      passedCount: 60,
+      escalatedCount: 6,
+    });
+
+    const dupRow = await db.get<{ dup_count: number }>(
+      `SELECT COUNT(*) AS dup_count FROM (
+         SELECT row_id FROM eval_results WHERE run_id = ? GROUP BY row_id HAVING COUNT(*) > 1
+       )`,
+      [pending.runId],
+    );
+    expect(dupRow?.dup_count ?? 0).toBe(0);
+
+    const totalResultsBefore = await db.get<{ count: number }>(
+      `SELECT COUNT(*) AS count FROM eval_results WHERE run_id = ?`,
+      [pending.runId],
+    );
+    expect(totalResultsBefore?.count).toBe(66);
+
+    const completedAuditsBefore = await db.get<{ count: number }>(
+      `SELECT COUNT(*) AS count FROM audit_events WHERE run_id = ? AND event_type = 'run_completed'`,
+      [pending.runId],
+    );
+    expect(completedAuditsBefore?.count).toBe(1);
+
+    const runRow = await db.get<{ status: string; passed_count: number; escalated_count: number }>(
+      `SELECT status, passed_count, escalated_count FROM eval_runs WHERE id = ?`,
+      [pending.runId],
+    );
+    expect(runRow).toEqual({ status: 'completed', passed_count: 60, escalated_count: 6 });
+
+    // Re-calling stepEvalRun on a completed run must be an idempotent no-op
+    const noopStep = await stepEvalRun(db, { runId: pending.runId, batchSize: 20 });
+    expect(noopStep).toEqual({
+      runId: pending.runId,
+      status: 'completed',
+      completed: true,
+      batchProcessed: 0,
+      processedRows: 66,
+      totalRows: 66,
+      passedCount: 60,
+      escalatedCount: 6,
+      remainingRows: 0,
+    });
+
+    const totalResultsAfter = await db.get<{ count: number }>(
+      `SELECT COUNT(*) AS count FROM eval_results WHERE run_id = ?`,
+      [pending.runId],
+    );
+    expect(totalResultsAfter?.count).toBe(66);
+
+    const completedAuditsAfter = await db.get<{ count: number }>(
+      `SELECT COUNT(*) AS count FROM audit_events WHERE run_id = ? AND event_type = 'run_completed'`,
+      [pending.runId],
+    );
+    expect(completedAuditsAfter?.count).toBe(1);
   });
 });

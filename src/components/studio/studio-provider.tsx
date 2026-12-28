@@ -10,6 +10,7 @@ import {
   fetchRuns,
   seedDefaultDataset,
   startEvalRun,
+  stepEvalRun,
   submitHumanReview,
   uploadDataset,
 } from '@/lib/api-client';
@@ -124,7 +125,19 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
   const isRunningRef = useRef(Boolean(initialActiveRun));
   const activeRunIdRef = useRef<number | null>(activeRunId);
   const streamRunIdRef = useRef<number | null>(streamRunId);
+  const lastProgressAtRef = useRef<number>(Date.now());
+  const chunkedRunIdRef = useRef<number | null>(null);
+  const chunkedAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const keyStateRef = useRef({ commandPaletteOpen, intakeOpen });
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      chunkedAbortRef.current?.abort();
+    };
+  }, []);
 
   useLayoutEffect(() => {
     keyStateRef.current = { commandPaletteOpen, intakeOpen };
@@ -170,10 +183,13 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
     let errorRetries = 0;
     let sseHealthy = true;
     let pollTimer: ReturnType<typeof setTimeout> | undefined;
+    let safetyTimer: ReturnType<typeof setTimeout> | undefined;
     let pollAbort: AbortController | null = null;
     let lastPolledCount = -1;
     let lastPolledStatus = '';
     let es: EventSource | null = null;
+    const isChunkedRun = chunkedRunIdRef.current === streamRunId;
+    lastProgressAtRef.current = Date.now();
 
     const stopTracking = (clearStage: boolean) => {
       if (disposed) return;
@@ -182,7 +198,10 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
         clearTimeout(pollTimer);
         pollTimer = undefined;
       }
-      clearTimeout(safetyTimer);
+      if (safetyTimer !== undefined) {
+        clearTimeout(safetyTimer);
+        safetyTimer = undefined;
+      }
       pollAbort?.abort();
       pollAbort = null;
       es?.close();
@@ -196,22 +215,45 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
       }
     };
 
-    const safetyTimer = setTimeout(() => {
+    const scheduleSafetyCheck = () => {
       if (disposed) return;
-      const viewingStreamRun = activeRunIdRef.current === streamRunId;
-      stopTracking(true);
-      setErrorMessage(`RUN-${String(streamRunId).padStart(3, '0')} timed out waiting for completion after 90s.`);
-      if (viewingStreamRun) {
-        setLiveStatusMessage(`RUN-${String(streamRunId).padStart(3, '0')} TIMED OUT`);
-      }
-      void fetchRunDetail(streamRunId)
-        .then((detail) => {
-          if (activeRunIdRef.current === streamRunId) {
-            setRunDetail(detail);
-          }
-        })
-        .catch(() => {});
-    }, RUN_SAFETY_TIMEOUT_MS);
+      if (safetyTimer !== undefined) clearTimeout(safetyTimer);
+      const elapsed = Date.now() - lastProgressAtRef.current;
+      const remaining = Math.max(1000, RUN_SAFETY_TIMEOUT_MS - elapsed);
+      safetyTimer = setTimeout(() => {
+        if (disposed) return;
+        if (Date.now() - lastProgressAtRef.current < RUN_SAFETY_TIMEOUT_MS) {
+          scheduleSafetyCheck();
+          return;
+        }
+        const viewingStreamRun = activeRunIdRef.current === streamRunId;
+        if (chunkedRunIdRef.current === streamRunId) {
+          chunkedAbortRef.current?.abort();
+          chunkedRunIdRef.current = null;
+        }
+        stopTracking(true);
+        setErrorMessage(`RUN-${String(streamRunId).padStart(3, '0')} timed out waiting for completion after 90s of inactivity.`);
+        if (viewingStreamRun) {
+          setLiveStatusMessage(`RUN-${String(streamRunId).padStart(3, '0')} TIMED OUT`);
+        }
+        void fetchRunDetail(streamRunId)
+          .then((detail) => {
+            if (activeRunIdRef.current === streamRunId) {
+              setRunDetail(detail);
+            }
+          })
+          .catch(() => {});
+      }, remaining);
+    };
+
+    scheduleSafetyCheck();
+
+    if (isChunkedRun) {
+      return () => {
+        disposed = true;
+        if (safetyTimer !== undefined) clearTimeout(safetyTimer);
+      };
+    }
 
     const schedulePoll = (delayMs = POLL_INTERVAL_MS) => {
       if (disposed) return;
@@ -233,6 +275,9 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
         const viewingStreamRun = activeRunIdRef.current === streamRunId;
         const rowCountChanged = detail.results.length !== lastPolledCount;
         const statusChanged = detail.run.status !== lastPolledStatus;
+        if (rowCountChanged || statusChanged) {
+          lastProgressAtRef.current = Date.now();
+        }
         lastPolledCount = detail.results.length;
         lastPolledStatus = detail.run.status;
 
@@ -264,7 +309,7 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
         }
       } catch (err) {
         if (disposed || (err instanceof DOMException && err.name === 'AbortError')) return;
-        // Tolerate transient poll errors and keep retrying until terminal status or 90s timeout
+        // Tolerate transient poll errors and keep retrying until terminal status or inactivity timeout
       }
       schedulePoll(POLL_INTERVAL_MS);
     };
@@ -284,10 +329,12 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
       try { parsed = JSON.parse(msg.data) as RunStreamPayload; } catch { return; }
       const viewingStreamRun = activeRunIdRef.current === streamRunId;
       if (parsed.type === 'run_started') {
+        lastProgressAtRef.current = Date.now();
         if (viewingStreamRun) {
           setLiveStatusMessage(`RUN-${String(parsed.runId).padStart(3, '0')} STREAMING ${parsed.totalRows} ROWS`);
         }
       } else if (parsed.type === 'row_stage') {
+        lastProgressAtRef.current = Date.now();
         if (parsed.stage === 'audit') setAuditCount((c) => c + 1);
         if (!viewingStreamRun) return;
         setActiveStage(parsed.stage);
@@ -329,7 +376,7 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
     return () => {
       disposed = true;
       if (pollTimer !== undefined) clearTimeout(pollTimer);
-      clearTimeout(safetyTimer);
+      if (safetyTimer !== undefined) clearTimeout(safetyTimer);
       pollAbort?.abort();
       es?.close();
     };
@@ -446,6 +493,81 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
       } else {
         setRunDetail(null);
       }
+
+      if (run.chunked) {
+        chunkedRunIdRef.current = run.runId;
+        lastProgressAtRef.current = Date.now();
+        setStreamRunId(run.runId);
+        const controller = new AbortController();
+        chunkedAbortRef.current?.abort();
+        chunkedAbortRef.current = controller;
+
+        try {
+          while (
+            mountedRef.current &&
+            !controller.signal.aborted &&
+            streamRunIdRef.current === run.runId
+          ) {
+            lastProgressAtRef.current = Date.now();
+            const { step } = await stepEvalRun(run.runId, { batchSize: 20 }, controller.signal);
+            lastProgressAtRef.current = Date.now();
+
+            if (!mountedRef.current || controller.signal.aborted) return;
+
+            if (activeRunIdRef.current === run.runId) {
+              try {
+                const detail = await fetchRunDetail(run.runId, controller.signal);
+                if (mountedRef.current && !controller.signal.aborted && activeRunIdRef.current === run.runId) {
+                  setRunDetail(detail);
+                  setSelectedRowId((prev) => (prev !== null && detail.results.some((r) => r.rowId === prev) ? prev : null));
+                }
+              } catch (detailErr) {
+                if (detailErr instanceof DOMException && detailErr.name === 'AbortError') return;
+              }
+            }
+
+            if (step.status === 'completed' || step.status === 'failed' || step.completed) {
+              if (step.status === 'failed') {
+                setErrorMessage(`Evaluation run RUN-${String(run.runId).padStart(3, '0')} failed`);
+                if (activeRunIdRef.current === run.runId) {
+                  setLiveStatusMessage(`RUN-${String(run.runId).padStart(3, '0')} FAILED`);
+                }
+              } else if (activeRunIdRef.current === run.runId) {
+                setLiveStatusMessage(
+                  `RUN-${String(run.runId).padStart(3, '0')} COMPLETE · ${step.passedCount}/${step.totalRows} PASS · ${step.escalatedCount} ESC`,
+                );
+              }
+              await syncAfterRun(run.runId);
+              break;
+            }
+
+            if (activeRunIdRef.current === run.runId) {
+              setLiveStatusMessage(`EVALUATING ${step.processedRows}/${step.totalRows} ROWS...`);
+            }
+          }
+        } catch (stepErr) {
+          if (stepErr instanceof DOMException && stepErr.name === 'AbortError') return;
+          await syncAfterRun(run.runId);
+          setErrorMessage(stepErr instanceof Error ? stepErr.message : 'Evaluation step failed');
+          if (activeRunIdRef.current === run.runId) {
+            setLiveStatusMessage(`RUN-${String(run.runId).padStart(3, '0')} FAILED`);
+          }
+        } finally {
+          if (chunkedAbortRef.current === controller) chunkedAbortRef.current = null;
+          if (chunkedRunIdRef.current === run.runId) chunkedRunIdRef.current = null;
+          if (mountedRef.current) {
+            isRunningRef.current = false;
+            setIsRunning(false);
+            setStreamRunId(null);
+            streamRunIdRef.current = null;
+            setActiveStage(null);
+          }
+        }
+        return;
+      }
+
+      chunkedRunIdRef.current = null;
+      lastProgressAtRef.current = Date.now();
       setStreamRunId(run.runId);
     } catch (err) {
       isRunningRef.current = false;
@@ -454,7 +576,7 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
       setLiveStatusMessage('RUN FAILED TO START');
       setErrorMessage(err instanceof Error ? err.message : 'Failed to start evaluation run');
     }
-  }, [datasets, mode, rubrics, selectedDatasetId, selectedRubricId]);
+  }, [datasets, mode, rubrics, selectedDatasetId, selectedRubricId, syncAfterRun]);
 
   const seedDataset = useCallback(async () => {
     setErrorMessage(null);

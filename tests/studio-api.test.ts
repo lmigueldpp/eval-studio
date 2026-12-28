@@ -6,6 +6,7 @@ import { GET as exportGoldRoute } from '@/app/api/exports/gold/route';
 import { POST as postReviewsRoute } from '@/app/api/reviews/route';
 import { GET as getRubricsRoute, POST as postRubricsRoute } from '@/app/api/rubrics/route';
 import { GET as getRunDetailRoute } from '@/app/api/runs/[runId]/route';
+import { POST as postRunStepRoute } from '@/app/api/runs/[runId]/step/route';
 import { GET as getRunStreamRoute } from '@/app/api/runs/[runId]/stream/route';
 import { GET as compareRunsRoute } from '@/app/api/runs/compare/route';
 import { GET as getRunsRoute, POST as postRunsRoute } from '@/app/api/runs/route';
@@ -402,5 +403,76 @@ describe('Milestone 3A: Studio Services, SSE Stream & API Routes', () => {
       releaseJudge();
       await new Promise((r) => setTimeout(r, 20));
     }
+  });
+
+  it('starts gemini runs in chunked mode (202), completes via POST /api/runs/[runId]/step, and treats repeat step calls as idempotent no-op', async () => {
+    const seedRes = await postDatasetsRoute(jsonReq('http://localhost/api/datasets', { action: 'seed' }));
+    expect(seedRes.status).toBe(200);
+    const seedJson = (await seedRes.json()) as { seeded: { datasetId: number; rubricId: number } };
+
+    const startRes = await postRunsRoute(
+      jsonReq('http://localhost/api/runs', {
+        datasetId: seedJson.seeded.datasetId,
+        rubricId: seedJson.seeded.rubricId,
+        mode: 'gemini',
+      }),
+    );
+    expect(startRes.status).toBe(202);
+    const startJson = (await startRes.json()) as {
+      run: { runId: number; mode: string; totalRows: number; status: string; chunked: boolean };
+    };
+    expect(startJson.run.chunked).toBe(true);
+    expect(startJson.run.mode).toBe('gemini');
+    expect(startJson.run.status).toBe('running');
+    expect(startJson.run.totalRows).toBe(18);
+
+    const runId = startJson.run.runId;
+
+    // Empty body should default batchSize to 20 and complete all 18 rows in one step
+    const stepRes = await postRunStepRoute(
+      new Request(`http://localhost/api/runs/${runId}/step`, { method: 'POST' }),
+      { params: Promise.resolve({ runId: String(runId) }) },
+    );
+    expect(stepRes.status).toBe(200);
+    const stepJson = (await stepRes.json()) as {
+      step: { runId: number; status: string; completed: boolean; batchProcessed: number; processedRows: number; totalRows: number };
+    };
+    expect(stepJson.step).toMatchObject({
+      runId,
+      status: 'completed',
+      completed: true,
+      batchProcessed: 18,
+      processedRows: 18,
+      totalRows: 18,
+    });
+
+    // Re-calling POST /step on a completed run must be a safe no-op
+    const repeatRes = await postRunStepRoute(
+      jsonReq(`http://localhost/api/runs/${runId}/step`, { batchSize: 10 }),
+      { params: Promise.resolve({ runId: String(runId) }) },
+    );
+    expect(repeatRes.status).toBe(200);
+    const repeatJson = (await repeatRes.json()) as {
+      step: { status: string; completed: boolean; batchProcessed: number; processedRows: number };
+    };
+    expect(repeatJson.step).toMatchObject({
+      status: 'completed',
+      completed: true,
+      batchProcessed: 0,
+      processedRows: 18,
+    });
+
+    const db = await getDb();
+    const auditCompleted = await db.get<{ count: number }>(
+      `SELECT COUNT(*) AS count FROM audit_events WHERE run_id = ? AND event_type = 'run_completed'`,
+      [runId],
+    );
+    expect(auditCompleted?.count).toBe(1);
+
+    const missingRes = await postRunStepRoute(
+      jsonReq('http://localhost/api/runs/999999/step', { batchSize: 20 }),
+      { params: Promise.resolve({ runId: '999999' }) },
+    );
+    expect(missingRes.status).toBe(404);
   });
 });
