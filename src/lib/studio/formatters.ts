@@ -1,3 +1,38 @@
+import type { RoutingStatus } from '@/lib/eval/types';
+import type { StudioResultRow } from '@/lib/studio/types';
+
+interface RowBadgeSpec {
+  glyph: string;
+  label: string;
+  className: string;
+  labelClassName?: string;
+}
+
+const STATUS_BADGE: Record<RoutingStatus, RowBadgeSpec> = {
+  auto_approved: { glyph: '■', label: 'PASS', className: 'border border-border-interactive bg-well text-text-secondary' },
+  human_approved: { glyph: '■', label: 'APPR', className: 'border border-border-active bg-surface-2 text-text-peak' },
+  needs_review: { glyph: '◐', label: 'ESC', className: 'status-tag-esc text-text-primary' },
+  auto_rejected: { glyph: '◆', label: 'FAIL', className: 'border border-text-peak bg-text-peak text-void font-bold' },
+  human_rejected: { glyph: '×', label: 'REJ', className: 'border border-border-interactive bg-well text-text-secondary', labelClassName: 'line-through' },
+};
+
+/** Returns true when a row failed deterministic checks and escalated to needs_review. */
+export function isDeterministicFail(row: StudioResultRow): boolean {
+  return !row.deterministicPassed && row.routingStatus === 'needs_review';
+}
+
+/** Resolves the monochrome status badge specification for a studio result row. */
+export function getRowBadge(row: StudioResultRow): RowBadgeSpec {
+  return isDeterministicFail(row) ? STATUS_BADGE.auto_rejected : STATUS_BADGE[row.routingStatus];
+}
+
+/** Returns true when an event target is inside an editable form control or contenteditable element. */
+export function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (target instanceof HTMLElement && target.isContentEditable) return true;
+  return Boolean(target.closest('input, textarea, select, [contenteditable="true"]'));
+}
+
 /**
  * Normalizes positive criterion weights to sum to 1.0000,
  * adjusting the final entry so the returned array sums cleanly to 1.0.
