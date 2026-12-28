@@ -182,7 +182,14 @@ export function ReviewQueueView() {
         });
         resetRowInputs();
         setVerdictFeedback({ externalRowId: reviewedExternalId, verdict });
-        if (nextAfterRemoval !== null) setFocusedRowId(nextAfterRemoval);
+        if (nextAfterRemoval !== null) {
+          setFocusedRowId(nextAfterRemoval);
+          if (verdict === 'edited') {
+            requestAnimationFrame(() => {
+              editGoldButtonRef.current?.focus();
+            });
+          }
+        }
       } catch (err) {
         setLocalError(err instanceof Error ? err.message : 'Failed to save human review');
       } finally {

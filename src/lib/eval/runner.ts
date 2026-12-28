@@ -1,7 +1,7 @@
 import type { BatchStatement, EvalDb } from '@/lib/db/adapter';
 import { evaluateWithDemoJudge } from './demo-judge';
 import { runDeterministicChecks } from './deterministic';
-import { evaluateWithGeminiJudge, type GeminiGenerateContentFn } from './gemini-judge';
+import { DEFAULT_GEMINI_MODEL, evaluateWithGeminiJudge, type GeminiGenerateContentFn } from './gemini-judge';
 import { parseJudgeJsonString } from './judge-schema';
 import { routeEvaluation } from './router';
 import {
@@ -51,7 +51,7 @@ export async function createPendingEvalRun(
   const totalRows = countRow?.count ?? 0;
   if (totalRows === 0) throw new Error(`Dataset ${options.datasetId} has no rows to evaluate`);
 
-  const modelName = options.modelName ?? (options.mode === 'demo' ? 'demo-evaluator-v1' : 'gemini-2.5-flash');
+  const modelName = options.modelName ?? (options.mode === 'demo' ? 'demo-evaluator-v1' : DEFAULT_GEMINI_MODEL);
   const insertedRun = await db.get<{ id: number }>(
     `INSERT INTO eval_runs (dataset_id, rubric_id, mode, model_name, status, total_rows, passed_count, escalated_count)
      VALUES (?, ?, ?, ?, 'running', ?, 0, 0)
@@ -193,7 +193,7 @@ export async function executeEvalRun(
   db: EvalDb,
   options: ExecuteEvalRunOptions,
 ): Promise<EvalRunSummary> {
-  const modelName = options.modelName ?? (options.mode === 'demo' ? 'demo-evaluator-v1' : 'gemini-2.5-flash');
+  const modelName = options.modelName ?? (options.mode === 'demo' ? 'demo-evaluator-v1' : DEFAULT_GEMINI_MODEL);
   const paceMs =
     options.paceMs !== undefined && Number.isFinite(options.paceMs)
       ? Math.min(2000, Math.max(0, Math.trunc(options.paceMs)))

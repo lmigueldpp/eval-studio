@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   buildBezierLUT,
   easeInOutQuint,
@@ -12,7 +12,7 @@ import {
 } from '@/lib/studio/pipeline-math';
 import type { StudioView } from '@/lib/studio/types';
 import { useStudio } from './studio-provider';
-import { readCanvasPalette, useHiDpiCanvas, type CanvasFrameHandler } from './use-hidpi-canvas';
+import { DEFAULT_CANVAS_PALETTE, readCanvasPalette, useHiDpiCanvas, type CanvasFrameHandler } from './use-hidpi-canvas';
 
 interface StageNodeDef {
   id: string;
@@ -87,7 +87,8 @@ export function PipelineGraph() {
   const weightsRef = useRef<Map<string, number>>(new Map());
   const packetsRef = useRef<Array<{ edgeId: string; startMs: number; durationMs: number }>>([]);
   const lastSeqRef = useRef(state.packetSignals.reduce((max, sig) => (sig.seq > max ? sig.seq : max), 0));
-  const paletteRef = useRef(readCanvasPalette());
+  const paletteRef = useRef(DEFAULT_CANVAS_PALETTE);
+  const [openTooltipId, setOpenTooltipId] = useState<string | null>(null);
 
   useEffect(() => {
     paletteRef.current = readCanvasPalette();
@@ -238,17 +239,49 @@ export function PipelineGraph() {
 
             const hasTooltip = Boolean(node.tooltip);
             const tooltipId = hasTooltip ? `node-tooltip-${node.id}` : undefined;
+            if (hasTooltip) {
+              const isOpen = openTooltipId === node.id;
+              return (
+                <div
+                  key={node.id}
+                  style={posStyle}
+                  className="group absolute -translate-x-1/2 -translate-y-1/2 w-[104px]"
+                >
+                  <button
+                    type="button"
+                    aria-label={`${node.code} ${nodeLabel}, ${stageCounts[node.id] ?? 0} rows`}
+                    aria-describedby={tooltipId}
+                    aria-expanded={isOpen}
+                    title={node.tooltip}
+                    onClick={() => setOpenTooltipId((cur) => (cur === node.id ? null : node.id))}
+                    onBlur={() => setOpenTooltipId((cur) => (cur === node.id ? null : cur))}
+                    className={`peer w-full px-2.5 py-1.5 rounded-ctrl border text-left transition-colors focus-visible:border-text-peak focus-visible:bg-surface-2 ${
+                      isHot || isOpen
+                        ? 'border-text-peak bg-surface-2'
+                        : 'border-border-subtle bg-well hover:border-border-interactive'
+                    }`}
+                  >
+                    <span className="flex items-center justify-between font-mono text-[10px] tracking-label text-text-muted">
+                      <span>{node.code}</span>
+                      <span className="text-text-primary tabular">{stageCounts[node.id] ?? 0}</span>
+                    </span>
+                    <span className="block mt-0.5 font-mono text-[10px] font-medium tracking-label text-text-primary truncate">{nodeLabel}</span>
+                  </button>
+                  <div
+                    id={tooltipId}
+                    role="tooltip"
+                    className={`${isOpen ? 'block' : 'hidden group-hover:block peer-focus-visible:block'} pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 z-20 w-[220px] p-2 border border-border-active bg-void rounded-ctrl font-mono text-[10px] leading-snug text-text-primary shadow-xl`}
+                  >
+                    {node.tooltip}
+                  </div>
+                </div>
+              );
+            }
             return (
               <div
                 key={node.id}
-                tabIndex={hasTooltip ? 0 : undefined}
-                aria-label={hasTooltip ? `${node.code} ${nodeLabel}, ${stageCounts[node.id] ?? 0} rows` : undefined}
-                aria-describedby={tooltipId}
-                title={node.tooltip}
                 style={posStyle}
-                className={`group absolute -translate-x-1/2 -translate-y-1/2 w-[104px] px-2.5 py-1.5 rounded-ctrl border transition-colors ${
-                  hasTooltip ? 'focus-visible:border-text-peak focus-visible:bg-surface-2' : ''
-                } ${
+                className={`absolute -translate-x-1/2 -translate-y-1/2 w-[104px] px-2.5 py-1.5 rounded-ctrl border transition-colors ${
                   isHot ? 'border-text-peak bg-surface-2' : 'border-border-subtle bg-well'
                 }`}
               >
@@ -257,15 +290,6 @@ export function PipelineGraph() {
                   <span className="text-text-primary tabular">{stageCounts[node.id] ?? 0}</span>
                 </div>
                 <div className="mt-0.5 font-mono text-[10px] font-medium tracking-label text-text-primary truncate">{nodeLabel}</div>
-                {hasTooltip && (
-                  <div
-                    id={tooltipId}
-                    role="tooltip"
-                    className="hidden group-hover:block group-focus-visible:block pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 z-20 w-[220px] p-2 border border-border-active bg-void rounded-ctrl font-mono text-[10px] leading-snug text-text-primary shadow-xl"
-                  >
-                    {node.tooltip}
-                  </div>
-                )}
               </div>
             );
           })}

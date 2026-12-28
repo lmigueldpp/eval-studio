@@ -109,15 +109,15 @@ function DeltaCard({
       : 'text-void border-text-peak bg-text-peak font-bold';
 
   return (
-    <div className={`border bg-well rounded-ctrl p-3 flex flex-col gap-1.5 ${cardTone}`}>
-      <div className="flex items-center justify-between gap-1">
-        <span className="font-mono text-[10px] uppercase tracking-label text-text-secondary truncate">{label}</span>
+    <div className={`border bg-well rounded-ctrl p-2.5 flex flex-col gap-1.5 min-w-0 ${cardTone}`}>
+      <span className="font-mono text-[10px] uppercase tracking-label text-text-secondary leading-tight">{label}</span>
+      <div className="flex items-center justify-between gap-1.5 flex-wrap">
+        <span className="text-[20px] font-light leading-none tracking-tight text-text-peak tabular">{value}</span>
         <span className={`px-1.5 py-0.5 border rounded-ctrl font-mono text-[10px] leading-none shrink-0 tabular ${badgeTone}`}>
           {arrow} {polarityTag}
         </span>
       </div>
-      <span className="text-[20px] font-light leading-none tracking-tight text-text-peak tabular">{value}</span>
-      <span className="font-mono text-[10px] text-text-muted tabular truncate">{detail}</span>
+      <span className="font-mono text-[10px] text-text-muted tabular break-words">{detail}</span>
     </div>
   );
 }
@@ -329,15 +329,16 @@ export function RubricRunsView() {
   const c = comparison?.comparison;
 
   return (
-    <section aria-label="Rubric builder and run comparison" className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-2 gap-3 overflow-y-auto lg:overflow-hidden">
-      <div className="min-h-0 border border-border-subtle bg-surface-1 rounded-ctrl flex flex-col overflow-hidden">
+    <section aria-label="Rubric builder and run comparison" className="flex-1 min-h-0 min-w-0 w-full grid grid-cols-1 lg:grid-cols-2 gap-3 overflow-y-auto lg:overflow-hidden">
+      <div className="min-h-0 min-w-0 border border-border-subtle bg-surface-1 rounded-ctrl flex flex-col overflow-hidden">
         <div className="min-h-[36px] px-3 py-1 border-b border-border-subtle bg-well flex flex-wrap items-center justify-between gap-2 shrink-0">
           <h2 className="font-mono text-[12px] font-semibold uppercase tracking-wide text-text-peak">03A // VERSIONED RUBRIC BUILDER</h2>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
             <SelectField
               aria-label="Load existing rubric version"
               value={templateId ?? ''}
               onChange={(e) => handleSelectTemplate(Number(e.target.value))}
+              wrapperClassName="min-w-0 max-w-full"
               className="tabular"
             >
               {state.rubrics.map((r) => (
@@ -359,9 +360,9 @@ export function RubricRunsView() {
           </div>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto studio-scroll p-3 flex flex-col gap-3">
-          <div className="border border-border-subtle bg-well rounded-ctrl p-3 flex flex-col gap-2.5">
-            <div className="flex items-center justify-between gap-2">
+        <div className="flex-1 min-h-0 min-w-0 overflow-y-auto studio-scroll p-3 flex flex-col gap-3">
+          <div className="border border-border-subtle bg-well rounded-ctrl p-3 flex flex-col gap-2.5 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
               <span className="font-mono text-[10px] font-semibold uppercase tracking-wide text-text-secondary">CRITERION WEIGHTS</span>
               <div className="flex items-center gap-2">
                 <span className={`px-1.5 py-0.5 border rounded-ctrl font-mono text-[10px] leading-none tabular ${weightsValid ? 'border-border-interactive bg-surface-1 text-text-primary' : 'border-text-peak bg-text-peak text-void font-bold'}`}>
@@ -379,9 +380,9 @@ export function RubricRunsView() {
             </div>
 
             {draft.criteria.map((criterion) => (
-              <div key={criterion.key} className="flex flex-col gap-1 border-t border-border-subtle pt-2 first:border-t-0 first:pt-0">
-                <div className="flex items-center justify-between gap-2">
-                  <label htmlFor={`weight-${criterion.key}`} className="font-mono text-[11px] text-text-primary">{criterion.name}</label>
+              <div key={criterion.key} className="flex flex-col gap-1 border-t border-border-subtle pt-2 first:border-t-0 first:pt-0 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                  <label htmlFor={`weight-${criterion.key}`} className="font-mono text-[11px] text-text-primary min-w-0">{criterion.name}</label>
                   <input
                     id={`weight-${criterion.key}`}
                     type="number"
@@ -488,7 +489,7 @@ export function RubricRunsView() {
                 </label>
               ))}
             </div>
-            <div className="flex items-center justify-between gap-2 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 min-w-0">
               <label htmlFor="max-output-chars" className="font-mono text-[10px] uppercase tracking-label text-text-secondary">MAX OUTPUT CHARS</label>
               <input
                 id="max-output-chars"
@@ -523,8 +524,8 @@ export function RubricRunsView() {
             </div>
           </div>
 
-          <div className="border border-border-subtle bg-well rounded-ctrl p-3 flex items-center justify-between gap-3">
-            <div>
+          <div className="border border-border-subtle bg-well rounded-ctrl p-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="font-mono text-[10px] font-semibold uppercase tracking-label text-text-peak">AUTO-REJECT HIGH CONFIDENCE FAILURES</div>
               <p className="text-[12px] text-text-secondary mt-0.5">
                 {draft.autoRejectHighConfidence ? 'ON: High-confidence low scores route directly to auto-reject.' : 'OFF (Default Safe): High-confidence low scores still escalate to HITL review queue.'}
@@ -538,12 +539,12 @@ export function RubricRunsView() {
               onClick={() => setDraft((p) => ({ ...p, autoRejectHighConfidence: !p.autoRejectHighConfidence }))}
               className="inline-flex items-center gap-2 shrink-0"
             >
-              <span className={`font-mono text-[10px] uppercase tracking-label tabular ${draft.autoRejectHighConfidence ? 'text-text-peak font-semibold' : 'text-text-muted'}`}>
+              <span className={`font-mono text-[10px] uppercase tracking-label tabular ${draft.autoRejectHighConfidence ? 'text-text-peak font-semibold' : 'text-text-secondary'}`}>
                 {draft.autoRejectHighConfidence ? 'ON' : 'OFF'}
               </span>
               <span
                 aria-hidden="true"
-                className={`relative w-[40px] h-[24px] p-1 border rounded-ctrl transition-colors flex items-center ${
+                className={`relative w-[44px] h-[24px] p-[3px] border rounded-ctrl transition-colors flex items-center ${
                   draft.autoRejectHighConfidence
                     ? 'border-border-active bg-surface-2'
                     : 'border-text-muted bg-void'
@@ -552,7 +553,7 @@ export function RubricRunsView() {
                 <span
                   className={`w-[16px] h-[16px] rounded-ctrl transition-transform ${
                     draft.autoRejectHighConfidence
-                      ? 'translate-x-[16px] bg-text-peak'
+                      ? 'translate-x-[18px] bg-text-peak'
                       : 'translate-x-0 bg-text-muted'
                   }`}
                 />
@@ -584,15 +585,16 @@ export function RubricRunsView() {
         </div>
       </div>
 
-      <div className="min-h-0 border border-border-subtle bg-surface-1 rounded-ctrl flex flex-col overflow-hidden">
+      <div className="min-h-0 min-w-0 border border-border-subtle bg-surface-1 rounded-ctrl flex flex-col overflow-hidden">
         <div className="min-h-[36px] px-3 py-1 border-b border-border-subtle bg-well flex flex-wrap items-center justify-between gap-2 shrink-0">
           <h2 className="font-mono text-[12px] font-semibold uppercase tracking-wide text-text-peak">03B // RUN V1 VS RUN V2 COMPARISON</h2>
           {comparableRuns.length >= 2 && (
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
               <SelectField
                 aria-label="Select baseline run"
                 value={baselineId ?? ''}
                 onChange={(e) => setBaselineId(Number(e.target.value))}
+                wrapperClassName="min-w-0 max-w-full"
                 className="tabular"
               >
                 {comparableRuns.map((r) => (
@@ -606,6 +608,7 @@ export function RubricRunsView() {
                 aria-label="Select candidate run"
                 value={candidateId ?? ''}
                 onChange={(e) => setCandidateId(Number(e.target.value))}
+                wrapperClassName="min-w-0 max-w-full"
                 className="tabular"
               >
                 {comparableRuns.map((r) => (
@@ -618,7 +621,7 @@ export function RubricRunsView() {
           )}
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto studio-scroll p-3 flex flex-col gap-3">
+        <div className="flex-1 min-h-0 min-w-0 overflow-y-auto studio-scroll p-3 flex flex-col gap-3">
           {state.runs.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-2 border border-border-subtle bg-well rounded-ctrl">
               <div className="font-mono text-[12px] font-semibold uppercase text-text-peak">NO RUNS RECORDED YET</div>
@@ -641,7 +644,7 @@ export function RubricRunsView() {
             <div className="p-6 border border-border-subtle bg-well rounded-ctrl font-mono text-[11px] text-text-secondary text-center">LOADING RUN COMPARISON...</div>
           ) : (
             <>
-              <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-5 gap-2 min-w-0">
                 <DeltaCard
                   label="PASS RATE Δ"
                   value={formatSignedDelta(c.passRateDelta, '%')}
@@ -679,8 +682,8 @@ export function RubricRunsView() {
                 />
               </div>
 
-              <div className="border border-border-subtle bg-well rounded-ctrl flex flex-col min-h-0 flex-1">
-                <div className="h-[36px] px-3 border-b border-border-subtle bg-surface-1 flex items-center justify-between shrink-0">
+              <div className="border border-border-subtle bg-well rounded-ctrl flex flex-col min-h-0 min-w-0 flex-1">
+                <div className="min-h-[36px] px-3 py-1 border-b border-border-subtle bg-surface-1 flex flex-wrap items-center justify-between gap-2 shrink-0">
                   <span className="font-mono text-[10px] font-semibold uppercase tracking-wide text-text-secondary tabular">PER-ROW ROUTING SHIFTS ({c.routingShifts.length})</span>
                   {candidateId !== null && candidateId !== state.activeRunId && (
                     <button
@@ -693,7 +696,7 @@ export function RubricRunsView() {
                     </button>
                   )}
                 </div>
-                <div className="flex-1 min-h-[160px] overflow-y-auto studio-scroll divide-y divide-border-subtle">
+                <div className="flex-1 min-h-[160px] overflow-auto studio-scroll divide-y divide-border-subtle">
                   {c.routingShifts.length === 0 ? (
                     <div className="p-4 font-mono text-[11px] text-text-secondary text-center">NO ROUTING SHIFTS BETWEEN SELECTED RUNS</div>
                   ) : (
@@ -702,7 +705,7 @@ export function RubricRunsView() {
                       return (
                         <div
                           key={shift.rowId}
-                          className={`px-3 py-2 border-l-2 flex items-center justify-between gap-2 font-mono text-[11px] ${
+                          className={`px-3 py-2 border-l-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] min-w-0 ${
                             regressed ? 'border-l-text-peak bg-surface-hover' : 'border-l-transparent bg-well hover:bg-surface-hover'
                           }`}
                         >

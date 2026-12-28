@@ -24,11 +24,14 @@ function resolveCssColor(tokenName: string, fallback: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(tokenName).trim() || fallback;
 }
 
-export function readCanvasPalette() {
-  const peak = resolveCssColor('--color-text-peak', '#ffffff');
-  const borderSubtle = resolveCssColor('--color-border-subtle', '#1f1f23');
-  const borderActive = resolveCssColor('--color-border-active', '#52525b');
-  return { peak, peakRgb: hexToRgbTuple(peak), borderSubtle, borderActive };
+export const DEFAULT_CANVAS_PALETTE: { peak: string; peakRgb: string } = {
+  peak: '#ffffff',
+  peakRgb: '255, 255, 255',
+};
+
+export function readCanvasPalette(): { peak: string; peakRgb: string } {
+  const peak = resolveCssColor('--color-text-peak', DEFAULT_CANVAS_PALETTE.peak);
+  return { peak, peakRgb: hexToRgbTuple(peak) };
 }
 
 export type CanvasFrameHandler = (
