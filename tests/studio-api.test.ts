@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET as getAuditRoute } from '@/app/api/audit/route';
 import { GET as getDatasetsRoute, POST as postDatasetsRoute } from '@/app/api/datasets/route';
 import { GET as exportAuditRoute } from '@/app/api/exports/audit/route';
@@ -340,5 +340,67 @@ describe('Milestone 3A: Studio Services, SSE Stream & API Routes', () => {
       }),
     );
     expect(oversizedRes.status).toBe(413);
+  });
+
+  it('flushes initial : connected SSE comment immediately, emits 5000ms : ping keepalives, and cleans up on abort', async () => {
+    const db = await getDb();
+    const seeded = await seedEnterpriseRag(db);
+    await db.run(`DELETE FROM dataset_rows WHERE dataset_id = ? AND external_row_id > 'ROW-001'`, [seeded.datasetId]);
+
+    let releaseJudge!: () => void;
+    const judgeGate = new Promise<void>((resolve) => {
+      releaseJudge = resolve;
+    });
+
+    const started = await startEvalRunAsync(db, {
+      datasetId: seeded.datasetId,
+      rubricId: seeded.rubricId,
+      mode: 'gemini',
+      apiKey: 'test-key',
+      generateContent: async () => {
+        await judgeGate;
+        return { text: '{}' };
+      },
+    });
+    // Let background evaluateWithGeminiJudge start before enabling fake timers for the SSE route
+    await new Promise((r) => setTimeout(r, 10));
+
+    vi.useFakeTimers();
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
+    const abortController = new AbortController();
+    const decoder = new TextDecoder();
+    try {
+      const res = await getRunStreamRoute(
+        new Request(`http://localhost/api/runs/${started.runId}/stream`, { signal: abortController.signal }),
+        { params: Promise.resolve({ runId: String(started.runId) }) },
+      );
+      expect(res.status).toBe(200);
+      const reader = res.body!.getReader();
+
+      const firstChunk = await reader.read();
+      expect(firstChunk.done).toBe(false);
+      const firstText = decoder.decode(firstChunk.value);
+      expect(firstText.startsWith(': connected\n\n')).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(5000);
+      let combined = '';
+      for (let i = 0; i < 6; i++) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        combined += decoder.decode(chunk.value);
+        if (combined.includes(': ping\n\n')) break;
+      }
+      expect(combined).toContain(': ping\n\n');
+
+      abortController.abort();
+      await reader.cancel();
+      expect(clearIntervalSpy).toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      clearIntervalSpy.mockRestore();
+      vi.useRealTimers();
+      releaseJudge();
+      await new Promise((r) => setTimeout(r, 20));
+    }
   });
 });

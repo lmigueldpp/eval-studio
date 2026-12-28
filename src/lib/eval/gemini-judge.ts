@@ -62,7 +62,7 @@ function buildJudgePrompt(row: EvalRowInput, criteria: readonly RubricCriterion[
     .join('\n');
 }
 
-async function resolveGeminiApiKey(explicitKey?: string): Promise<string | undefined> {
+export async function resolveGeminiApiKey(explicitKey?: string): Promise<string | undefined> {
   if (explicitKey !== undefined) return explicitKey;
   if ((globalThis as Record<symbol, unknown>)[Symbol.for('__cloudflare-context__')]) {
     try {

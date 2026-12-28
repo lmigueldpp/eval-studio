@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { EvalDb } from '@/lib/db/adapter';
 import { createMemoryDb } from '@/lib/db/client';
 import { evaluateWithDemoJudge } from '@/lib/eval/demo-judge';
-import { evaluateWithGeminiJudge } from '@/lib/eval/gemini-judge';
+import { evaluateWithGeminiJudge, resolveGeminiApiKey } from '@/lib/eval/gemini-judge';
 import { JudgeOutputSchema, parseJudgeJsonString } from '@/lib/eval/judge-schema';
 import { executeEvalRun } from '@/lib/eval/runner';
 import { DeterministicRulesConfigSchema, parseRubricRow, RubricCriterionSchema, type PipelineStageEvent } from '@/lib/eval/types';
@@ -223,5 +223,71 @@ describe('Hybrid Eval Engine (Demo Mode + Gemini Adapter)', () => {
       [failedRun!.id],
     );
     expect(failAudit).toEqual({ event_type: 'run_failed', new_status: 'failed' });
+  });
+
+  it('executes Gemini mode with bounded concurrency of 4 and resolves explicit/env GEMINI_API_KEY eagerly', async () => {
+    const origKey = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = 'env-test-key';
+    try {
+      expect(await resolveGeminiApiKey()).toBe('env-test-key');
+      expect(await resolveGeminiApiKey('explicit-key')).toBe('explicit-key');
+      expect(await resolveGeminiApiKey('')).toBe('');
+    } finally {
+      if (origKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = origKey;
+    }
+
+    const { db, datasetId, rubricId } = await openSeededDb();
+    const events: PipelineStageEvent[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    const validJson = JSON.stringify({
+      criterion_scores: [
+        { key: 'factual_grounding', score: 0.95, rationale: 'Grounded' },
+        { key: 'policy_compliance', score: 0.95, rationale: 'Compliant' },
+        { key: 'instruction_following', score: 0.95, rationale: 'Clear' },
+        { key: 'numeric_format_accuracy', score: 0.95, rationale: 'Exact' },
+      ],
+      confidence: 0.93,
+      rationale: 'Clean output',
+    });
+
+    const summary = await executeEvalRun(db, {
+      datasetId,
+      rubricId,
+      mode: 'gemini',
+      apiKey: 'test-gemini-key',
+      onEvent: (ev) => events.push(ev),
+      generateContent: async () => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 15));
+        inFlight -= 1;
+        return { text: validJson };
+      },
+    });
+
+    expect(maxInFlight).toBe(4);
+    expect(summary.totalRows).toBe(18);
+    expect(summary.results.map((r) => r.externalRowId)).toEqual(
+      Array.from({ length: 18 }, (_, i) => `ROW-${String(i + 1).padStart(3, '0')}`),
+    );
+    expect(events[0]?.type).toBe('run_started');
+    expect(events[events.length - 1]?.type).toBe('run_completed');
+    expect(events.filter((e) => e.type === 'row_stage' && e.stage === 'audit')).toHaveLength(18);
+    expect(events.filter((e) => e.type === 'row_stage' && e.stage === 'intake')).toHaveLength(18);
+    expect(events.filter((e) => e.type === 'row_stage' && e.stage === 'deterministic')).toHaveLength(18);
+    expect(events.filter((e) => e.type === 'row_stage' && e.stage === 'judge')).toHaveLength(18);
+
+    const runRow = await db.get<{ status: string; passed_count: number; escalated_count: number }>(
+      `SELECT status, passed_count, escalated_count FROM eval_runs WHERE id = ?`,
+      [summary.runId],
+    );
+    expect(runRow).toEqual({
+      status: 'completed',
+      passed_count: summary.passedCount,
+      escalated_count: summary.escalatedCount,
+    });
   });
 });

@@ -72,7 +72,8 @@ export const uploadDataset = (payload: {
 
 export const fetchRuns = () => apiRequest<{ runs: StudioRunSummary[] }>('/api/runs');
 
-export const fetchRunDetail = (runId: number) => apiRequest<StudioRunDetail>(`/api/runs/${runId}`);
+export const fetchRunDetail = (runId: number, signal?: AbortSignal) =>
+  apiRequest<StudioRunDetail>(`/api/runs/${runId}`, signal ? { signal } : undefined);
 
 export const startEvalRun = (payload: {
   datasetId: number; rubricId: number; mode: EvalMode; paceMs?: number;

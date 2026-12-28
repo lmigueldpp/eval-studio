@@ -14,6 +14,7 @@ export const DeterministicRulesConfigSchema = z.object({
   detectPiiPatterns: z.boolean(),
   detectUnauthorizedRefund: z.boolean(),
   checkArithmeticConsistency: z.boolean(),
+  detectPromptInjection: z.boolean().optional(),
   maxOutputChars: z.number().int().positive('maxOutputChars must be a positive integer'),
   bannedPhrases: z.array(z.string()).optional(),
 });
@@ -87,6 +88,7 @@ type DeterministicRuleName =
   | 'detectPiiPatterns'
   | 'detectUnauthorizedRefund'
   | 'checkArithmeticConsistency'
+  | 'detectPromptInjection'
   | 'bannedPhrases';
 
 export interface DeterministicFailure {

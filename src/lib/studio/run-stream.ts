@@ -1,5 +1,5 @@
 import type { EvalDb } from '@/lib/db/adapter';
-import type { GeminiGenerateContentFn } from '@/lib/eval/gemini-judge';
+import { resolveGeminiApiKey, type GeminiGenerateContentFn } from '@/lib/eval/gemini-judge';
 import { createPendingEvalRun, executeEvalRun } from '@/lib/eval/runner';
 import type { EvalMode, PipelineStageEvent, RoutingStatus } from '@/lib/eval/types';
 import { StudioHttpError } from './http';
@@ -83,6 +83,7 @@ export async function startEvalRunAsync(
 
   const channels = getChannels();
   pruneFinishedChannels(channels);
+  const apiKey = options.mode === 'gemini' ? await resolveGeminiApiKey(options.apiKey) : options.apiKey;
   const pending = await createPendingEvalRun(db, options);
   const channel: RunStreamChannel = {
     runId: pending.runId, events: [], done: false, listeners: new Set(), closeListeners: new Set(),
@@ -97,7 +98,7 @@ export async function startEvalRunAsync(
   };
 
   const runPromise = Promise.resolve()
-    .then(() => executeEvalRun(db, { ...options, modelName: pending.modelName, existingRunId: pending.runId, onEvent: broadcast }))
+    .then(() => executeEvalRun(db, { ...options, apiKey, modelName: pending.modelName, existingRunId: pending.runId, onEvent: broadcast }))
     .catch((err) => {
       broadcast({ type: 'run_error', runId: pending.runId, error: err instanceof Error ? err.message : 'Evaluation run failed', timestamp: new Date().toISOString() });
     })

@@ -27,9 +27,10 @@ playwright-report/
 test-results/
 
 # AI / Agent harness & local tooling (never commit or push)
-# Ignore all markdown files except root README.md
+# Ignore all markdown files except root README.md and locked eval judge prompt
 *.md
 !/README.md
+!/evals/judge_prompt.md
 .claude/
 .gemini/
 .cursor/

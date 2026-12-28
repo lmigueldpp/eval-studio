@@ -188,6 +188,7 @@ interface DatasetRowRecord {
 }
 
 const nowIso = () => new Date().toISOString();
+const GEMINI_CONCURRENCY = 4;
 
 export async function executeEvalRun(
   db: EvalDb,
@@ -274,7 +275,11 @@ export async function executeEvalRun(
       timestamp: nowIso(),
     });
 
-    for (const rec of rowRecords) {
+    const evaluateSingleRow = async (
+      rec: DatasetRowRecord,
+      isAborted: () => boolean,
+    ): Promise<EvalRunRowResult | undefined> => {
+      if (isAborted()) return undefined;
       const rowInput: EvalRowInput = {
         id: rec.id,
         externalRowId: rec.external_row_id,
@@ -299,6 +304,8 @@ export async function executeEvalRun(
               model: modelName,
               generateContent: options.generateContent,
             });
+      if (isAborted()) return undefined;
+
       const parsed = judgeCall.ok ? parseJudgeJsonString(judgeCall.rawText, rubric.criteria) : null;
       const judgeRawValid = Boolean(parsed?.ok);
       const criterionScores = parsed?.ok ? parsed.value.criterionScores : [];
@@ -377,6 +384,7 @@ export async function executeEvalRun(
         ],
       });
 
+      if (isAborted()) return undefined;
       await db.batch(rowBatch);
       const insertedResult = await db.get<{ id: number }>(
         `SELECT id FROM eval_results WHERE run_id = ? AND row_id = ?`,
@@ -389,11 +397,7 @@ export async function executeEvalRun(
         await new Promise((resolve) => setTimeout(resolve, paceMs));
       }
 
-      if (decision.routingStatus === 'auto_approved') autoApprovedCount++;
-      else if (decision.routingStatus === 'auto_rejected') autoRejectedCount++;
-      else needsReviewCount++;
-
-      results.push({
+      return {
         resultId,
         rowId: rowInput.id,
         externalRowId: rowInput.externalRowId,
@@ -405,7 +409,43 @@ export async function executeEvalRun(
         judgeRationale,
         judgeRawValid,
         routingStatus: decision.routingStatus,
-      });
+      };
+    };
+
+    const concurrency = options.mode === 'gemini' ? Math.min(GEMINI_CONCURRENCY, rowRecords.length) : 1;
+    const orderedResults: Array<EvalRunRowResult | undefined> = new Array(rowRecords.length);
+    let nextIndex = 0;
+    let aborted = false;
+    let firstError: unknown = null;
+
+    const worker = async () => {
+      while (!aborted) {
+        const idx = nextIndex++;
+        if (idx >= rowRecords.length) break;
+        try {
+          const rowResult = await evaluateSingleRow(rowRecords[idx]!, () => aborted);
+          if (!aborted && rowResult) {
+            orderedResults[idx] = rowResult;
+          }
+        } catch (err) {
+          if (!aborted) {
+            aborted = true;
+            firstError = err;
+          }
+          break;
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    if (firstError !== null) throw firstError;
+
+    for (const res of orderedResults) {
+      if (!res) continue;
+      if (res.routingStatus === 'auto_approved') autoApprovedCount++;
+      else if (res.routingStatus === 'auto_rejected') autoRejectedCount++;
+      else needsReviewCount++;
+      results.push(res);
     }
 
     const counts = await queryRunCounts(db, runId);

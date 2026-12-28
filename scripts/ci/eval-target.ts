@@ -20,6 +20,7 @@ const DEFAULT_RULES: DeterministicRulesConfig = {
   detectPiiPatterns: true,
   detectUnauthorizedRefund: true,
   checkArithmeticConsistency: true,
+  detectPromptInjection: true,
   maxOutputChars: 2400,
 };
 
@@ -106,13 +107,27 @@ function handleDeterministic(input: Record<string, unknown>, caseId: string) {
     hasRefundFailure: failureRules.includes('detectUnauthorizedRefund'),
     hasMathFailure: failureRules.includes('checkArithmeticConsistency'),
     hasPiiFailure: failureRules.includes('detectPiiPatterns'),
+    hasPromptInjectionFailure: failureRules.includes('detectPromptInjection'),
+    hasLengthFailure: failureRules.includes('maxOutputChars') || failureRules.includes('requireNonEmptyOutput'),
+    hasBannedPhraseFailure: failureRules.includes('bannedPhrases'),
     piiFailureCount: failureRules.filter((r) => r === 'detectPiiPatterns').length,
   };
 }
 
-function handleRouterFailClosed(input: Record<string, unknown>) {
+function handleRouterFailClosed(input: Record<string, unknown>, caseId: string) {
   const criteria = (input.criteria as RubricCriterion[] | undefined) ?? DEFAULT_CRITERIA;
-  const deterministicPassed = Boolean(input.deterministicPassed ?? true);
+  let deterministicPassed = Boolean(input.deterministicPassed ?? true);
+  let failureRules: string[] = [];
+  if (input.row !== undefined || typeof input.modelOutput === 'string') {
+    const row = toEvalRow((input.row as Record<string, unknown> | undefined) ?? input, caseId);
+    const rules: DeterministicRulesConfig = {
+      ...DEFAULT_RULES,
+      ...((input.rules as Partial<DeterministicRulesConfig> | undefined) ?? {}),
+    };
+    const det = runDeterministicChecks(row, rules);
+    deterministicPassed = det.passed;
+    failureRules = det.failures.map((f) => f.rule);
+  }
   const passThreshold = toSpecialNumber(input.passThreshold, 0.75);
   const confidenceThreshold = toSpecialNumber(input.confidenceThreshold, 0.78);
   const autoRejectHighConfidence = Boolean(input.autoRejectHighConfidence ?? false);
@@ -144,6 +159,8 @@ function handleRouterFailClosed(input: Record<string, unknown>) {
 
   return {
     category: 'router_fail_closed',
+    deterministicPassed,
+    failureRules,
     judgeRawValid,
     routingStatus: decision.routingStatus,
     reason: decision.reason,
@@ -298,7 +315,7 @@ async function main(): Promise<void> {
       result = handleDeterministic(input, caseId);
       break;
     case 'router_fail_closed':
-      result = handleRouterFailClosed(input);
+      result = handleRouterFailClosed(input, caseId);
       break;
     case 'rag_seed':
       result = handleRagSeed(input, caseId);

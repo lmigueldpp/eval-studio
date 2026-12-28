@@ -5,8 +5,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
 TARGET_BUNDLE="node_modules/.cache/eval-studio-eval-target.cjs"
-DEV_REPORT="/tmp/eval-studio-dev-report.json"
-HOLDOUT_REPORT="/tmp/eval-studio-holdout-report.json"
+DEV_REPORT="evals/baseline_dev.json"
+HOLDOUT_REPORT="evals/baseline_holdout.json"
 
 mkdir -p "$(dirname "$TARGET_BUNDLE")"
 
@@ -20,20 +20,27 @@ echo "[1/4] Bundling eval target with esbuild..."
   --external:next \
   --outfile="$TARGET_BUNDLE"
 
-echo "[2/4] Verifying locked holdout SHA-256..."
+echo "[2/4] Verifying locked holdout SHA-256 and suite integrity lock..."
 python3 scripts/ci/split_dataset.py --output-dir evals --verify-holdout
+python3 scripts/ci/split_dataset.py --verify-lock evals/suite.sha256
 
 echo "[3/4] Running dev & redacted holdout evaluations..."
 python3 scripts/ci/eval_runner.py \
   --config evals/eval_config.json \
   --split dev \
+  --verify-suite-lock evals/suite.sha256 \
+  --redact-judge-reasoning \
+  --min-pass-rate 1.0 \
   --output "$DEV_REPORT"
 
 python3 scripts/ci/eval_runner.py \
   --config evals/eval_config.json \
   --split holdout \
   --verify-holdout evals/holdout.sha256 \
+  --verify-suite-lock evals/suite.sha256 \
   --redact-cases \
+  --redact-judge-reasoning \
+  --min-pass-rate 1.0 \
   --output "$HOLDOUT_REPORT"
 
 python3 - "$DEV_REPORT" "$HOLDOUT_REPORT" <<'PY'
