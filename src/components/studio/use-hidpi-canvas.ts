@@ -2,6 +2,35 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 
+function hexToRgbTuple(hex: string, fallback = '255, 255, 255'): string {
+  const clean = hex.replace('#', '').trim();
+  if (clean.length === 3) {
+    const r = Number.parseInt(clean[0]! + clean[0]!, 16);
+    const g = Number.parseInt(clean[1]! + clean[1]!, 16);
+    const b = Number.parseInt(clean[2]! + clean[2]!, 16);
+    return Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) ? fallback : `${r}, ${g}, ${b}`;
+  }
+  if (clean.length === 6) {
+    const r = Number.parseInt(clean.slice(0, 2), 16);
+    const g = Number.parseInt(clean.slice(2, 4), 16);
+    const b = Number.parseInt(clean.slice(4, 6), 16);
+    return Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) ? fallback : `${r}, ${g}, ${b}`;
+  }
+  return fallback;
+}
+
+function resolveCssColor(tokenName: string, fallback: string): string {
+  if (typeof window === 'undefined') return fallback;
+  return getComputedStyle(document.documentElement).getPropertyValue(tokenName).trim() || fallback;
+}
+
+export function readCanvasPalette() {
+  const peak = resolveCssColor('--color-text-peak', '#ffffff');
+  const borderSubtle = resolveCssColor('--color-border-subtle', '#1f1f23');
+  const borderActive = resolveCssColor('--color-border-active', '#52525b');
+  return { peak, peakRgb: hexToRgbTuple(peak), borderSubtle, borderActive };
+}
+
 export type CanvasFrameHandler = (
   ctx: CanvasRenderingContext2D,
   width: number,

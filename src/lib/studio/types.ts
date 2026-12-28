@@ -10,7 +10,7 @@ import type {
 
 export type StudioView = 'pipeline' | 'queue' | 'rubric' | 'audit';
 export type RowStatusFilter = 'all' | 'pass' | 'esc' | 'fail';
-export type RowRangeFilter = 'all' | '1-10' | '11-18';
+export type RowRangeFilter = string;
 
 export interface StudioDataset {
   id: number; name: string; description: string; sourceType: 'seed' | 'csv' | 'jsonl';

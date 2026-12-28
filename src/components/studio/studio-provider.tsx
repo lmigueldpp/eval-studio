@@ -14,6 +14,7 @@ import {
   uploadDataset,
 } from '@/lib/api-client';
 import type { EvalMode, PipelineStageEvent } from '@/lib/eval/types';
+import { isEditableTarget } from '@/lib/studio/formatters';
 import type {
   CreateRubricInput,
   RowRangeFilter,
@@ -57,12 +58,6 @@ interface StudioContextValue {
 }
 
 const StudioContext = createContext<StudioContextValue | null>(null);
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false;
-  if (target instanceof HTMLElement && target.isContentEditable) return true;
-  return Boolean(target.closest('input, textarea, select, [contenteditable="true"]'));
-}
 
 function resolveStageEdge(ev: Extract<PipelineStageEvent, { type: 'row_stage' }>): { edgeId: string | null; tone: 'pass' | 'esc' | 'fail' } {
   const tone: 'pass' | 'esc' | 'fail' = ev.status === 'failed' ? 'fail' : ev.status === 'escalated' ? 'esc' : 'pass';
@@ -265,6 +260,7 @@ export function StudioProvider({ initialData, children }: { initialData: StudioI
       setRunDetail(detail);
       setActiveRunId(detail.run.id);
       setSelectedRowId(null);
+      setRangeFilter('all');
       setLiveStatusMessage(`RUN-${String(detail.run.id).padStart(3, '0')} LOADED`);
     } catch (err) {
       if (seq !== selectSeqRef.current) return;
