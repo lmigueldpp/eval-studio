@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { createDbClient } from '@/lib/db/client';
+import { createMemoryDb } from '@/lib/db/client';
 import { evaluateWithDemoJudge } from '@/lib/eval/demo-judge';
 import { runDeterministicChecks } from '@/lib/eval/deterministic';
 import { parseJudgeJsonString } from '@/lib/eval/judge-schema';
@@ -189,7 +189,7 @@ interface GoldSeedInputRow {
   goldAnswer?: string | null;
 }
 
-function handleIntakeExport(input: Record<string, unknown>) {
+async function handleIntakeExport(input: Record<string, unknown>) {
   const action = String(input.action ?? 'parse');
 
   if (action === 'parse') {
@@ -211,30 +211,31 @@ function handleIntakeExport(input: Record<string, unknown>) {
   }
 
   const rows = (input.rows as GoldSeedInputRow[] | undefined) ?? [];
-  const db = createDbClient(':memory:');
+  const db = await createMemoryDb();
   try {
-    const dsInfo = db
-      .prepare(`INSERT INTO datasets (name, description, source_type, row_count) VALUES (?, '', ?, ?)`)
-      .run('eval-intake-export', action === 'export_csv_formula' ? 'csv' : 'jsonl', rows.length);
-    const datasetId = Number(dsInfo.lastInsertRowid);
-    const insertStmt = db.prepare(
-      `INSERT INTO dataset_rows (dataset_id, external_row_id, input_text, context_text, model_output, reference_answer, metadata_json, is_gold, gold_answer)
-       VALUES (?, ?, ?, ?, ?, ?, NULL, 1, ?)`,
+    const dsInfo = await db.get<{ id: number }>(
+      `INSERT INTO datasets (name, description, source_type, row_count) VALUES (?, '', ?, ?) RETURNING id`,
+      ['eval-intake-export', action === 'export_csv_formula' ? 'csv' : 'jsonl', rows.length],
     );
-    for (const r of rows) {
-      insertStmt.run(
-        datasetId,
-        r.externalRowId,
-        r.inputText,
-        r.contextText,
-        r.modelOutput,
-        r.referenceAnswer ?? null,
-        r.goldAnswer ?? null,
-      );
-    }
+    const datasetId = dsInfo!.id;
+    await db.batch(
+      rows.map((r) => ({
+        sql: `INSERT INTO dataset_rows (dataset_id, external_row_id, input_text, context_text, model_output, reference_answer, metadata_json, is_gold, gold_answer)
+              VALUES (?, ?, ?, ?, ?, ?, NULL, 1, ?)`,
+        params: [
+          datasetId,
+          r.externalRowId,
+          r.inputText,
+          r.contextText,
+          r.modelOutput,
+          r.referenceAnswer ?? null,
+          r.goldAnswer ?? null,
+        ],
+      })),
+    );
 
     if (action === 'roundtrip_jsonl') {
-      const exported = exportGoldDataset(db, { format: 'jsonl', datasetId });
+      const exported = await exportGoldDataset(db, { format: 'jsonl', datasetId });
       const reparsed = parseDatasetInput(exported, 'jsonl');
       const nullRefHandledCleanly =
         reparsed.ok &&
@@ -258,7 +259,7 @@ function handleIntakeExport(input: Record<string, unknown>) {
     }
 
     if (action === 'export_csv_formula') {
-      const csv = exportGoldDataset(db, { format: 'csv', datasetId });
+      const csv = await exportGoldDataset(db, { format: 'csv', datasetId });
       const parsedCsv = parseCsvCells(csv);
       const dataRows = parsedCsv.slice(1);
       const hasUnsafeFormulaPrefix = dataRows.some((cells) =>
@@ -280,11 +281,11 @@ function handleIntakeExport(input: Record<string, unknown>) {
 
     throw new Error(`Unsupported intake_export action: ${action}`);
   } finally {
-    db.close();
+    await db.close?.();
   }
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const rawInput = process.argv[2] ?? fs.readFileSync(0, 'utf8');
   const payload = JSON.parse(rawInput) as CasePayload;
   const caseId = payload.id ?? 'EVAL-CASE';
@@ -303,7 +304,7 @@ function main(): void {
       result = handleRagSeed(input, caseId);
       break;
     case 'intake_export':
-      result = handleIntakeExport(input);
+      result = await handleIntakeExport(input);
       break;
     default:
       throw new Error(`Unsupported eval case category: "${category}"`);
@@ -312,4 +313,4 @@ function main(): void {
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }
 
-main();
+void main();

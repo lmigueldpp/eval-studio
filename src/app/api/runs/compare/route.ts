@@ -9,7 +9,8 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const baselineId = parsePositiveIntParam(searchParams.get('baselineId'), 'baselineId');
     const candidateId = parsePositiveIntParam(searchParams.get('candidateId'), 'candidateId');
-    return jsonOk(getRunComparison(getDb(), baselineId, candidateId));
+    const db = await getDb();
+    return jsonOk(await getRunComparison(db, baselineId, candidateId));
   } catch (err) {
     return handleRouteError(err);
   }

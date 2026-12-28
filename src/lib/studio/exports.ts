@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3';
+import type { EvalDb } from '@/lib/db/adapter';
 import { StudioHttpError } from './http';
 import { getRunDetail, listRubrics, listRuns } from './queries';
 
@@ -32,36 +32,32 @@ function parseMetadataField(raw: string | null): Record<string, unknown> | null 
   }
 }
 
-export function exportGoldDataset(
-  db: Database.Database,
+export async function exportGoldDataset(
+  db: EvalDb,
   options: { format: 'jsonl' | 'csv'; datasetId?: number },
-): string {
+): Promise<string> {
   if (options.datasetId !== undefined) {
-    const dataset = db.prepare(`SELECT id FROM datasets WHERE id = ?`).get(options.datasetId) as { id: number } | undefined;
+    const dataset = await db.get<{ id: number }>(`SELECT id FROM datasets WHERE id = ?`, [options.datasetId]);
     if (!dataset) {
       throw new StudioHttpError(404, `Dataset ${options.datasetId} not found`);
     }
   }
 
-  const rows = (
+  const rows =
     options.datasetId !== undefined
-      ? db
-          .prepare(
-            `SELECT external_row_id, input_text, context_text, gold_answer, model_output, reference_answer, metadata_json
-             FROM dataset_rows
-             WHERE is_gold = 1 AND dataset_id = ?
-             ORDER BY id ASC`,
-          )
-          .all(options.datasetId)
-      : db
-          .prepare(
-            `SELECT external_row_id, input_text, context_text, gold_answer, model_output, reference_answer, metadata_json
-             FROM dataset_rows
-             WHERE is_gold = 1
-             ORDER BY id ASC`,
-          )
-          .all()
-  ) as GoldExportRow[];
+      ? await db.all<GoldExportRow>(
+          `SELECT external_row_id, input_text, context_text, gold_answer, model_output, reference_answer, metadata_json
+           FROM dataset_rows
+           WHERE is_gold = 1 AND dataset_id = ?
+           ORDER BY id ASC`,
+          [options.datasetId],
+        )
+      : await db.all<GoldExportRow>(
+          `SELECT external_row_id, input_text, context_text, gold_answer, model_output, reference_answer, metadata_json
+           FROM dataset_rows
+           WHERE is_gold = 1
+           ORDER BY id ASC`,
+        );
 
   if (options.format === 'jsonl') {
     return rows
@@ -108,26 +104,22 @@ interface RawExportAuditRow {
   created_at: string;
 }
 
-function queryAllAuditEventsAsc(db: Database.Database, runId?: number) {
-  const rows = (
+async function queryAllAuditEventsAsc(db: EvalDb, runId?: number) {
+  const rows =
     runId !== undefined
-      ? db
-          .prepare(
-            `SELECT ae.id, ae.run_id, ae.result_id, ae.row_id, dr.external_row_id,
-               ae.actor_type, ae.event_type, ae.previous_status, ae.new_status, ae.payload_json, ae.created_at
-             FROM audit_events ae LEFT JOIN dataset_rows dr ON dr.id = ae.row_id
-             WHERE ae.run_id = ? ORDER BY ae.id ASC`,
-          )
-          .all(runId)
-      : db
-          .prepare(
-            `SELECT ae.id, ae.run_id, ae.result_id, ae.row_id, dr.external_row_id,
-               ae.actor_type, ae.event_type, ae.previous_status, ae.new_status, ae.payload_json, ae.created_at
-             FROM audit_events ae LEFT JOIN dataset_rows dr ON dr.id = ae.row_id
-             ORDER BY ae.id ASC`,
-          )
-          .all()
-  ) as RawExportAuditRow[];
+      ? await db.all<RawExportAuditRow>(
+          `SELECT ae.id, ae.run_id, ae.result_id, ae.row_id, dr.external_row_id,
+             ae.actor_type, ae.event_type, ae.previous_status, ae.new_status, ae.payload_json, ae.created_at
+           FROM audit_events ae LEFT JOIN dataset_rows dr ON dr.id = ae.row_id
+           WHERE ae.run_id = ? ORDER BY ae.id ASC`,
+          [runId],
+        )
+      : await db.all<RawExportAuditRow>(
+          `SELECT ae.id, ae.run_id, ae.result_id, ae.row_id, dr.external_row_id,
+             ae.actor_type, ae.event_type, ae.previous_status, ae.new_status, ae.payload_json, ae.created_at
+           FROM audit_events ae LEFT JOIN dataset_rows dr ON dr.id = ae.row_id
+           ORDER BY ae.id ASC`,
+        );
 
   return rows.map((r) => ({
     id: r.id,
@@ -144,25 +136,34 @@ function queryAllAuditEventsAsc(db: Database.Database, runId?: number) {
   }));
 }
 
-export function exportAuditReport(db: Database.Database, runId?: number) {
+export async function exportAuditReport(db: EvalDb, runId?: number) {
   const exportedAt = new Date().toISOString();
 
   if (runId !== undefined) {
-    const detail = getRunDetail(db, runId);
+    const [detail, auditEvents] = await Promise.all([
+      getRunDetail(db, runId),
+      queryAllAuditEventsAsc(db, runId),
+    ]);
     return {
       exportedAt,
       run: detail.run,
       rubric: detail.rubric,
       metrics: detail.metrics,
       results: detail.results,
-      auditEvents: queryAllAuditEventsAsc(db, runId),
+      auditEvents,
     };
   }
 
+  const [runs, rubrics, auditEvents] = await Promise.all([
+    listRuns(db),
+    listRubrics(db),
+    queryAllAuditEventsAsc(db),
+  ]);
+
   return {
     exportedAt,
-    runs: listRuns(db),
-    rubrics: listRubrics(db),
-    auditEvents: queryAllAuditEventsAsc(db),
+    runs,
+    rubrics,
+    auditEvents,
   };
 }

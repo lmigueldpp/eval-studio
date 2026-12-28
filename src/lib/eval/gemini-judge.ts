@@ -62,13 +62,27 @@ function buildJudgePrompt(row: EvalRowInput, criteria: readonly RubricCriterion[
     .join('\n');
 }
 
+async function resolveGeminiApiKey(explicitKey?: string): Promise<string | undefined> {
+  if (explicitKey !== undefined) return explicitKey;
+  if ((globalThis as Record<symbol, unknown>)[Symbol.for('__cloudflare-context__')]) {
+    try {
+      const { getCloudflareContext } = await import('@opennextjs/cloudflare');
+      const ctx = await getCloudflareContext({ async: true });
+      if (ctx?.env?.GEMINI_API_KEY) return ctx.env.GEMINI_API_KEY;
+    } catch {
+      // Fallback to process.env below
+    }
+  }
+  return process.env.GEMINI_API_KEY;
+}
+
 export async function evaluateWithGeminiJudge(
   row: EvalRowInput,
   criteria: readonly RubricCriterion[],
   options: GeminiJudgeOptions = {},
 ): Promise<GeminiJudgeCallResult> {
   const model = options.model ?? DEFAULT_GEMINI_MODEL;
-  const apiKey = options.apiKey ?? process.env.GEMINI_API_KEY;
+  const apiKey = await resolveGeminiApiKey(options.apiKey);
   if (!options.generateContent && (!apiKey || apiKey.trim().length === 0)) {
     return { ok: false, rawText: '', error: 'GEMINI_API_KEY is not configured' };
   }

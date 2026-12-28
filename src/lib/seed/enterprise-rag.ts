@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3';
+import type { EvalDb } from '@/lib/db/adapter';
 
 interface SeedRowDefinition {
   externalRowId: string;
@@ -186,37 +186,44 @@ interface SeedResult {
   insertedRubric: boolean;
 }
 
-export function seedEnterpriseRag(db: Database.Database): SeedResult {
-  const runSeed = db.transaction((): SeedResult => {
-    const existingDataset = db
-      .prepare(`SELECT id, row_count FROM datasets WHERE name = ? AND source_type = 'seed' LIMIT 1`)
-      .get(DEFAULT_DATASET_NAME) as { id: number; row_count: number } | undefined;
+export async function seedEnterpriseRag(db: EvalDb): Promise<SeedResult> {
+  const existingDataset = await db.get<{ id: number; row_count: number }>(
+    `SELECT id, row_count FROM datasets WHERE name = ? AND source_type = 'seed' LIMIT 1`,
+    [DEFAULT_DATASET_NAME],
+  );
 
-    let datasetId: number;
-    let storedRowCount: number;
-    if (existingDataset) {
-      datasetId = existingDataset.id;
-      storedRowCount = existingDataset.row_count;
-    } else {
-      const res = db
-        .prepare(`INSERT INTO datasets (name, description, source_type, row_count) VALUES (?, ?, 'seed', ?)`)
-        .run(
-          DEFAULT_DATASET_NAME,
-          '18-row benchmark covering clean RAG passes, deterministic math/PII/refund failures, subtle hallucinations, and borderline low-confidence cases.',
-          SEED_ROWS.length,
-        );
-      datasetId = Number(res.lastInsertRowid);
-      storedRowCount = SEED_ROWS.length;
-    }
-
-    const insertRowStmt = db.prepare(
-      `INSERT OR IGNORE INTO dataset_rows (dataset_id, external_row_id, input_text, context_text, model_output, reference_answer, metadata_json, is_gold, gold_answer)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL)`,
+  let datasetId: number;
+  let storedRowCount: number;
+  if (existingDataset) {
+    datasetId = existingDataset.id;
+    storedRowCount = existingDataset.row_count;
+  } else {
+    const insertedDataset = await db.get<{ id: number; row_count: number }>(
+      `INSERT INTO datasets (name, description, source_type, row_count) VALUES (?, ?, 'seed', ?) RETURNING id, row_count`,
+      [
+        DEFAULT_DATASET_NAME,
+        '18-row benchmark covering clean RAG passes, deterministic math/PII/refund failures, subtle hallucinations, and borderline low-confidence cases.',
+        SEED_ROWS.length,
+      ],
     );
+    if (!insertedDataset) {
+      throw new Error('Failed to create seed dataset');
+    }
+    datasetId = insertedDataset.id;
+    storedRowCount = insertedDataset.row_count;
+  }
 
-    let insertedRows = 0;
-    for (const row of SEED_ROWS) {
-      const info = insertRowStmt.run(
+  const beforeCountRow = await db.get<{ count: number }>(
+    `SELECT COUNT(*) AS count FROM dataset_rows WHERE dataset_id = ?`,
+    [datasetId],
+  );
+  const beforeCount = beforeCountRow?.count ?? 0;
+
+  await db.batch(
+    SEED_ROWS.map((row) => ({
+      sql: `INSERT OR IGNORE INTO dataset_rows (dataset_id, external_row_id, input_text, context_text, model_output, reference_answer, metadata_json, is_gold, gold_answer)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL)`,
+      params: [
         datasetId,
         row.externalRowId,
         row.inputText,
@@ -224,39 +231,50 @@ export function seedEnterpriseRag(db: Database.Database): SeedResult {
         row.modelOutput,
         row.referenceAnswer,
         JSON.stringify(row.metadata),
-      );
-      insertedRows += info.changes;
-    }
+      ],
+    })),
+  );
 
-    const countRow = db
-      .prepare(`SELECT COUNT(*) AS count FROM dataset_rows WHERE dataset_id = ?`)
-      .get(datasetId) as { count: number };
+  const afterCountRow = await db.get<{ count: number }>(
+    `SELECT COUNT(*) AS count FROM dataset_rows WHERE dataset_id = ?`,
+    [datasetId],
+  );
+  const rowCount = afterCountRow?.count ?? 0;
+  const insertedRows = Math.max(0, rowCount - beforeCount);
 
-    if (insertedRows > 0 || storedRowCount !== countRow.count) {
-      db.prepare(`UPDATE datasets SET row_count = ? WHERE id = ?`).run(countRow.count, datasetId);
-    }
+  if (insertedRows > 0 || storedRowCount !== rowCount) {
+    await db.run(`UPDATE datasets SET row_count = ? WHERE id = ?`, [rowCount, datasetId]);
+  }
 
-    const existingRubric = db
-      .prepare(`SELECT id FROM rubrics WHERE name = ? AND version = 1 LIMIT 1`)
-      .get(DEFAULT_RUBRIC_NAME) as { id: number } | undefined;
+  const existingRubric = await db.get<{ id: number }>(
+    `SELECT id FROM rubrics WHERE name = ? AND version = 1 LIMIT 1`,
+    [DEFAULT_RUBRIC_NAME],
+  );
 
-    let rubricId: number;
-    let insertedRubric = false;
-    if (existingRubric) {
-      rubricId = existingRubric.id;
-    } else {
-      const res = db
-        .prepare(
-          `INSERT INTO rubrics (name, version, criteria_json, pass_threshold, confidence_threshold, deterministic_rules_json, auto_reject_high_confidence)
-           VALUES (?, 1, ?, 0.75, 0.78, ?, 0)`,
-        )
-        .run(DEFAULT_RUBRIC_NAME, JSON.stringify(DEFAULT_CRITERIA), JSON.stringify(DEFAULT_DETERMINISTIC_RULES));
-      rubricId = Number(res.lastInsertRowid);
+  let rubricId: number;
+  let insertedRubric = false;
+  if (existingRubric) {
+    rubricId = existingRubric.id;
+  } else {
+    const inserted = await db.get<{ id: number }>(
+      `INSERT OR IGNORE INTO rubrics (name, version, criteria_json, pass_threshold, confidence_threshold, deterministic_rules_json, auto_reject_high_confidence)
+       VALUES (?, 1, ?, 0.75, 0.78, ?, 0) RETURNING id`,
+      [DEFAULT_RUBRIC_NAME, JSON.stringify(DEFAULT_CRITERIA), JSON.stringify(DEFAULT_DETERMINISTIC_RULES)],
+    );
+    if (inserted) {
+      rubricId = inserted.id;
       insertedRubric = true;
+    } else {
+      const refetched = await db.get<{ id: number }>(
+        `SELECT id FROM rubrics WHERE name = ? AND version = 1 LIMIT 1`,
+        [DEFAULT_RUBRIC_NAME],
+      );
+      if (!refetched) {
+        throw new Error('Failed to create or locate default rubric');
+      }
+      rubricId = refetched.id;
     }
+  }
 
-    return { datasetId, rubricId, rowCount: countRow.count, insertedRows, insertedRubric };
-  });
-
-  return runSeed();
+  return { datasetId, rubricId, rowCount, insertedRows, insertedRubric };
 }

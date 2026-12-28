@@ -1,6 +1,6 @@
 import { getDb } from '@/lib/db/client';
 import { handleRouteError, parsePositiveIntParam } from '@/lib/studio/http';
-import { subscribeToRunStream } from '@/lib/studio/run-stream';
+import { prepareRunStreamSubscription } from '@/lib/studio/run-stream';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,7 +11,8 @@ export async function GET(
   try {
     const { runId: rawRunId } = await context.params;
     const runId = parsePositiveIntParam(rawRunId, 'runId');
-    const db = getDb();
+    const db = await getDb();
+    const attach = await prepareRunStreamSubscription(db, runId);
     const encoder = new TextEncoder();
 
     let unsubscribe = () => {};
@@ -40,9 +41,7 @@ export async function GET(
 
         request.signal.addEventListener('abort', closeStream, { once: true });
 
-        unsubscribe = subscribeToRunStream(
-          db,
-          runId,
+        unsubscribe = attach(
           (event) => {
             if (closed) return;
             try {

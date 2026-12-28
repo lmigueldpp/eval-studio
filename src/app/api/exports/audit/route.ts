@@ -11,7 +11,8 @@ export async function GET(request: Request) {
     const runId =
       rawRunId !== null && rawRunId.trim().length > 0 ? parsePositiveIntParam(rawRunId, 'runId') : undefined;
 
-    const report = exportAuditReport(getDb(), runId);
+    const db = await getDb();
+    const report = await exportAuditReport(db, runId);
     const filename = runId !== undefined ? `audit-report-run-${runId}.json` : 'audit-report.json';
 
     return new Response(JSON.stringify(report, null, 2), {
