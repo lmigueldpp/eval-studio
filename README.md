@@ -1,6 +1,7 @@
 # Eval Studio (Cloudflare Workers + D1 Edition)
 
-<img width="1512" height="829" alt="image" src="https://github.com/user-attachments/assets/4ce43d35-9943-45ba-b4e1-abaaac7f7ef5" />
+<img width="1512" height="829" alt="image" src="https://github.com/user-attachments/assets/3b8b3106-0c52-4fe2-bb34-1434e430a339" />
+
 
 A Human-in-the-Loop Data & Evaluation Studio for enterprise LLM/RAG systems, combining deterministic policy/math/PII guardrails, Zod-validated LLM rubric judging, confidence-gated human triage, and a trigger-enforced append-only audit ledger — adapted to run serverlessly on **Cloudflare Workers + D1** via `@opennextjs/cloudflare` while retaining local SQLite support for development and tests.
 
