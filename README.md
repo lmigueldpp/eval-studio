@@ -17,8 +17,6 @@ A Human-in-the-Loop Data & Eval Studio combining deterministic policy/schema che
 
 ## Documentation
 
-- [Design System & Visual Architecture](docs/DESIGN.md)
-- [React 19 Engineering Guardrails](docs/REACT_GUARDRAILS.md)
 - [Product & Architecture Memo](docs/MEMO.md)
 - [POC Specification & Exit Criteria](docs/POC.md)
 - [What This Will Not Be (Non-Goals)](docs/NON_GOALS.md)
