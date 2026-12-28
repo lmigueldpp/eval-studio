@@ -17,8 +17,8 @@ function getOriginalEngineCall(row: StudioResultRow, passThreshold: number, conf
 
 function ContextBlock({ label, body, badge }: { label: string; body: string; badge?: string }) {
   return (
-    <div className="border border-border-subtle bg-well rounded-ctrl p-3">
-      <div className="flex items-center justify-between gap-2 mb-1.5">
+    <div className="border border-border-subtle bg-well rounded-ctrl p-2">
+      <div className="flex items-center justify-between gap-2 mb-1">
         <span className="font-mono text-[10px] font-semibold uppercase tracking-wide text-text-secondary">{label}</span>
         {badge && (
           <span className="px-1.5 py-0.5 border border-border-active bg-surface-2 rounded-ctrl font-mono text-[10px] leading-none uppercase text-text-peak">
@@ -329,7 +329,7 @@ export function ReviewQueueView() {
         </div>
       ) : (
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-border-subtle overflow-y-auto lg:overflow-hidden">
-          <div className="min-h-0 overflow-y-auto studio-scroll p-3 flex flex-col gap-3">
+          <div className="min-h-0 overflow-y-auto studio-scroll p-2 flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-border-subtle">
               <div className="flex items-center gap-2">
                 <span className="font-mono text-[13px] font-semibold text-text-peak tabular">{activeRow.externalRowId}</span>
@@ -361,16 +361,16 @@ export function ReviewQueueView() {
           </div>
 
           <div className="min-h-0 flex flex-col overflow-hidden">
-            <div className="flex-1 min-h-0 overflow-y-auto studio-scroll p-3 flex flex-col gap-3">
-              <div className="border border-border-subtle bg-well rounded-ctrl p-3">
-                <div className="font-mono text-[10px] font-semibold uppercase tracking-wide text-text-secondary mb-2">STAGE 1 · DETERMINISTIC PRE-CHECKS</div>
+            <div className="flex-1 min-h-0 overflow-y-auto studio-scroll p-2 flex flex-col gap-2">
+              <div className="border border-border-subtle bg-well rounded-ctrl p-2">
+                <div className="font-mono text-[10px] font-semibold uppercase tracking-wide text-text-secondary mb-1">STAGE 1 · DETERMINISTIC PRE-CHECKS</div>
                 {activeRow.deterministicPassed ? (
-                  <div className="px-2.5 py-1.5 border border-border-interactive bg-surface-1 rounded-ctrl font-mono text-[11px] text-text-primary">■ ALL DETERMINISTIC CHECKS PASSED</div>
+                  <div className="px-2 py-1 border border-border-interactive bg-surface-1 rounded-ctrl font-mono text-[11px] text-text-primary">■ ALL DETERMINISTIC CHECKS PASSED</div>
                 ) : (
-                  <div className="flex flex-col gap-1.5">
-                    <div className="px-2.5 py-1.5 border border-text-peak bg-text-peak text-void rounded-ctrl font-mono text-[10px] font-bold uppercase tracking-label">◆ STAGE 1 RULE FAILURE · FAIL-CLOSED ESCALATION</div>
+                  <div className="flex flex-col gap-1">
+                    <div className="px-2 py-1 border border-text-peak bg-text-peak text-void rounded-ctrl font-mono text-[10px] font-bold uppercase tracking-label">◆ STAGE 1 RULE FAILURE · FAIL-CLOSED ESCALATION</div>
                     {activeRow.deterministicFailures.map((f) => (
-                      <div key={`${f.rule}-${f.message}`} className="px-2.5 py-1.5 border border-border-interactive bg-surface-1 rounded-ctrl font-mono text-[11px] text-text-primary">
+                      <div key={`${f.rule}-${f.message}`} className="px-2 py-1 border border-border-interactive bg-surface-1 rounded-ctrl font-mono text-[11px] text-text-primary">
                         <span className="text-text-peak font-semibold">{f.rule}:</span> {f.message}
                       </div>
                     ))}
@@ -378,7 +378,7 @@ export function ReviewQueueView() {
                 )}
               </div>
 
-              <div className="border border-border-subtle bg-well rounded-ctrl p-3 flex flex-col gap-2.5">
+              <div className="border border-border-subtle bg-well rounded-ctrl p-2 flex flex-col gap-2">
                 <div className="flex items-center justify-between font-mono text-[10px]">
                   <span className="font-semibold uppercase tracking-wide text-text-secondary">STAGE 2 · RUBRIC SCORES</span>
                   <span className="text-text-peak tabular">TOTAL {activeRow.totalScore.toFixed(2)} / PASS ≥ {passThreshold.toFixed(2)}</span>
@@ -398,14 +398,14 @@ export function ReviewQueueView() {
                         <div aria-hidden="true" className="h-[5px] bg-surface-2 border border-border-interactive rounded-ctrl overflow-hidden">
                           <div className="h-full bg-text-primary" style={{ width: `${pct}%` }} />
                         </div>
-                        <p className="text-[12px] text-text-secondary">{cs.rationale}</p>
+                        <p className="text-[12px] leading-snug text-text-secondary">{cs.rationale}</p>
                       </div>
                     );
                   })
                 )}
               </div>
 
-              <div className="border border-border-subtle bg-well rounded-ctrl p-3 flex flex-col gap-2">
+              <div className="border border-border-subtle bg-well rounded-ctrl p-2 flex flex-col gap-2">
                 <div className="flex items-center justify-between font-mono text-[10px]">
                   <span className="font-semibold uppercase tracking-wide text-text-secondary">CONFIDENCE GATE</span>
                   <span className="text-text-peak tabular">CONF {activeRow.confidence.toFixed(2)} · GATE {confidenceThreshold.toFixed(2)}</span>
@@ -414,13 +414,13 @@ export function ReviewQueueView() {
                   <div className="h-full bg-text-primary" style={{ width: `${confPct}%` }} />
                   <span className="absolute top-[-3px] bottom-[-3px] w-[2px] bg-text-peak" style={{ left: `${gatePct}%` }} />
                 </div>
-                <p className="text-[12px] text-text-primary">{activeRow.judgeRationale}</p>
+                <p className="text-[12px] leading-snug text-text-primary">{activeRow.judgeRationale}</p>
                 {!activeRow.judgeRawValid && (
-                  <div className="px-2.5 py-1 border border-text-peak bg-surface-2 rounded-ctrl font-mono text-[10px] text-text-peak">◆ JUDGE RAW OUTPUT INVALID · FAIL-CLOSED</div>
+                  <div className="px-2 py-1 border border-text-peak bg-surface-2 rounded-ctrl font-mono text-[10px] text-text-peak">◆ JUDGE RAW OUTPUT INVALID · FAIL-CLOSED</div>
                 )}
               </div>
 
-              <div className="border border-border-subtle bg-well rounded-ctrl p-3 flex flex-col gap-1.5 font-mono text-[10px]">
+              <div className="border border-border-subtle bg-well rounded-ctrl p-2 flex flex-col gap-1 font-mono text-[10px]">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-text-secondary">ORIGINAL LLM CALL (IMMUTABLE)</span>
                   <span className="text-text-primary tabular">{getOriginalEngineCall(activeRow, passThreshold, confidenceThreshold)}</span>
@@ -435,9 +435,9 @@ export function ReviewQueueView() {
               </div>
             </div>
 
-            <div className="shrink-0 border-t border-border-subtle bg-well p-3 flex flex-col gap-2">
+            <div className="shrink-0 border-t border-border-subtle bg-well p-2 flex flex-col gap-2">
               {verdictFeedback && (
-                <div role="status" className="px-2.5 py-1.5 border border-border-active bg-surface-2 rounded-ctrl font-mono text-[10px] text-text-peak flex items-center justify-between gap-2 tabular">
+                <div role="status" className="px-2 py-1 border border-border-active bg-surface-2 rounded-ctrl font-mono text-[10px] text-text-peak flex items-center justify-between gap-2 tabular">
                   <span>
                     {verdictFeedback.verdict === 'rejected'
                       ? `× ${verdictFeedback.externalRowId} MARKED REJECTED`
@@ -464,7 +464,7 @@ export function ReviewQueueView() {
               </div>
 
               {editMode && (
-                <div className="flex flex-col gap-2 border border-border-active bg-surface-1 rounded-ctrl p-3">
+                <div className="flex flex-col gap-2 border border-border-active bg-surface-1 rounded-ctrl p-2">
                   <label htmlFor="gold-answer-editor" className="font-mono text-[10px] uppercase tracking-label text-text-peak">
                     GOLDEN ANSWER EDITOR (PROMOTES TO GOLD DATASET)
                   </label>
@@ -474,13 +474,13 @@ export function ReviewQueueView() {
                     rows={4}
                     value={goldDraft}
                     onChange={(e) => setGoldDraft(e.target.value)}
-                    className="w-full p-2.5 border border-border-interactive bg-void rounded-ctrl text-[12px] text-text-peak"
+                    className="w-full p-2 border border-border-interactive bg-void rounded-ctrl text-[12px] text-text-peak"
                   />
                   <div className="flex items-center justify-end gap-2">
                     <button
                       type="button"
                       onClick={cancelEditGold}
-                      className="h-[28px] px-2.5 border border-border-interactive bg-void hover:border-border-active active:bg-surface-2 rounded-ctrl font-mono text-[10px] uppercase tracking-label text-text-secondary transition-colors"
+                      className="h-[28px] px-2 border border-border-interactive bg-void hover:border-border-active active:bg-surface-2 rounded-ctrl font-mono text-[10px] uppercase tracking-label text-text-secondary transition-colors"
                     >
                       CANCEL (ESC)
                     </button>
@@ -497,7 +497,7 @@ export function ReviewQueueView() {
               )}
 
               {localError && (
-                <div role="alert" className="px-2.5 py-1.5 border border-text-peak bg-surface-2 rounded-ctrl font-mono text-[10px] text-text-peak">◆ {localError}</div>
+                <div role="alert" className="px-2 py-1 border border-text-peak bg-surface-2 rounded-ctrl font-mono text-[10px] text-text-peak">◆ {localError}</div>
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-2">
