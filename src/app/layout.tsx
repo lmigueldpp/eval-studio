@@ -26,7 +26,7 @@ interface RootLayoutProps {
 export default function RootLayout({ children }: RootLayoutProps) {
   return (
     <html lang="en" className={`${geistSans.variable} ${geistMono.variable}`}>
-      <body className="min-h-screen bg-[#050505] text-[#EDEDEF] font-sans antialiased selection:bg-[#FFFFFF] selection:text-[#050505]">
+      <body className="min-h-screen bg-void text-text-primary font-sans antialiased selection:bg-text-peak selection:text-void">
         {children}
       </body>
     </html>

@@ -265,7 +265,7 @@ export function getRunComparison(db: Database.Database, baselineRunId: number, c
   };
 }
 
-export interface AuditEventFilters {
+interface AuditEventFilters {
   runId?: number;
   actorType?: 'system' | 'judge' | 'human';
   eventType?: string;
