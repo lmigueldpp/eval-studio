@@ -18,6 +18,8 @@ import shlex
 import statistics
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -60,6 +62,163 @@ def _load_jsonl(path: Path) -> list[dict[str, Any]]:
                 obj["id"] = f"case-{lineno:04d}"
             cases.append(obj)
     return cases
+
+
+_SUITE_LOCK_LINE_RE = re.compile(r"^([0-9a-fA-F]{64})\s+\*?(.+)$")
+
+
+def _verify_suite_lock(lock_path: Path) -> None:
+    if not lock_path.is_file():
+        raise ValueError(f"Suite lockfile not found: {lock_path}")
+    raw_lines = lock_path.read_text(encoding="utf-8").splitlines()
+    entries = [
+        (ln_no, ln.strip())
+        for ln_no, ln in enumerate(raw_lines, start=1)
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    if not entries:
+        raise ValueError(f"Suite lockfile is empty: {lock_path}")
+
+    lock_dir = lock_path.resolve().parent
+    failures: list[str] = []
+    for ln_no, line in entries:
+        match = _SUITE_LOCK_LINE_RE.match(line)
+        if not match:
+            failures.append(f"malformed line {ln_no}: {line!r}")
+            continue
+        expected = match.group(1).lower()
+        raw_path = match.group(2).strip()
+        cand = Path(raw_path)
+        if cand.is_absolute():
+            target = cand
+        else:
+            rel_to_lock = lock_dir / cand
+            rel_to_cwd = Path.cwd() / cand
+            target = rel_to_lock if rel_to_lock.is_file() else rel_to_cwd
+
+        if not target.is_file():
+            failures.append(f"missing file: {raw_path}")
+            continue
+
+        h = hashlib.sha256()
+        with target.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+        actual = h.hexdigest()
+        if not hmac.compare_digest(actual, expected):
+            failures.append(f"SHA-256 mismatch for {raw_path}: expected {expected}, got {actual}")
+
+    if failures:
+        raise ValueError("Suite lock verification failed: " + "; ".join(failures))
+
+
+def _is_num(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def _extract_tokens_from_mapping(mapping: dict[str, Any]) -> int:
+    total = mapping.get("total_tokens")
+    if _is_num(total):
+        return int(total)
+    acc = 0
+    for key in ("input_tokens", "prompt_tokens", "output_tokens", "completion_tokens"):
+        val = mapping.get(key)
+        if _is_num(val):
+            acc += int(val)
+    return acc
+
+
+def _extract_cost_tokens(obj: Any) -> tuple[float, int]:
+    if not isinstance(obj, dict):
+        return 0.0, 0
+    cost = 0.0
+    tokens = 0
+    raw_cost = obj.get("cost_usd")
+    if _is_num(raw_cost):
+        cost = float(raw_cost)
+    raw_tokens = obj.get("tokens")
+    if _is_num(raw_tokens):
+        tokens = int(raw_tokens)
+    elif isinstance(raw_tokens, dict):
+        tokens = _extract_tokens_from_mapping(raw_tokens)
+
+    usage = obj.get("usage")
+    if isinstance(usage, dict):
+        if cost == 0.0 and _is_num(usage.get("cost_usd")):
+            cost = float(usage["cost_usd"])
+        if tokens == 0:
+            tokens = _extract_tokens_from_mapping(usage)
+    elif tokens == 0 and _is_num(usage):
+        tokens = int(usage)
+    return cost, tokens
+
+
+class JudgeCache:
+    """Thread-safe JSON cache for judge_command grader verdicts."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.lock = threading.Lock()
+        self.hits = 0
+        self.misses = 0
+        self.data: dict[str, dict[str, Any]] = {}
+        if path.is_file():
+            raw = path.read_text(encoding="utf-8").strip()
+            if raw:
+                loaded = json.loads(raw)
+                if not isinstance(loaded, dict):
+                    raise ValueError(f"Judge cache must be a JSON object: {path}")
+                self.data = loaded
+
+    @staticmethod
+    def make_key(grader: dict[str, Any], case: dict[str, Any], output: Any) -> str:
+        cmd_val = grader.get("command") if "command" in grader else grader.get("cmd")
+        rubric = grader.get("rubric", case.get("rubric", ""))
+        case_input = case.get("input", case)
+        payload = {
+            "version": grader.get("version", "v1"),
+            "command": cmd_val,
+            "rubric": rubric,
+            "input": case_input,
+            "output": output,
+        }
+        serialized = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+        return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+    def get(self, key: str) -> dict[str, Any] | None:
+        with self.lock:
+            entry = self.data.get(key)
+            if entry is not None:
+                self.hits += 1
+                return dict(entry)
+            self.misses += 1
+            return None
+
+    def set(self, key: str, passed: bool, score: float, reason: str) -> None:
+        with self.lock:
+            self.data[key] = {
+                "passed": bool(passed),
+                "score": float(score),
+                "reason": str(reason),
+            }
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.lock:
+            serialized = json.dumps(self.data, indent=2, sort_keys=True, ensure_ascii=False)
+        fd, tmp_name = tempfile.mkstemp(prefix=".judge_cache_", suffix=".tmp", dir=str(self.path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(serialized)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, self.path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
 
 def _verify_sha256(dataset_path: Path, lock_path: Path) -> None:
@@ -133,7 +292,7 @@ def _substitute_placeholders(text: str, case: dict[str, Any], case_input: Any) -
 
 def _run_command_target(
     target: dict[str, Any], case: dict[str, Any], base_dir: Path
-) -> tuple[Any, str | None]:
+) -> tuple[Any, str | None, tuple[float, int]]:
     raw_cmd = target.get("cmd")
     if not raw_cmd:
         raise ValueError("command target requires 'cmd'")
@@ -179,7 +338,7 @@ def _run_command_target(
     )
     if proc.returncode != 0 and not target.get("allow_nonzero_exit", False):
         err = (proc.stderr or proc.stdout or "").strip()
-        return None, f"Command exited {proc.returncode}: {err[:400]}"
+        return None, f"Command exited {proc.returncode}: {err[:400]}", (0.0, 0)
 
     raw_out = proc.stdout
     if target.get("strip_output", True) and isinstance(raw_out, str):
@@ -188,18 +347,19 @@ def _run_command_target(
     if target.get("output_format", "text") == "json":
         ok, parsed, err = _parse_json_output(raw_out)
         if not ok:
-            return raw_out, err
+            return raw_out, err, (0.0, 0)
+        meta = _extract_cost_tokens(parsed)
         field = target.get("output_field")
         if field:
             found, val = _get_nested(parsed, field)
             if not found:
-                return parsed, f"Missing output_field {field!r} in JSON response"
-            return val, None
-        return parsed, None
-    return raw_out, None
+                return parsed, f"Missing output_field {field!r} in JSON response", meta
+            return val, None, meta
+        return parsed, None, meta
+    return raw_out, None, (0.0, 0)
 
 
-def _run_http_target(target: dict[str, Any], case: dict[str, Any]) -> tuple[Any, str | None]:
+def _run_http_target(target: dict[str, Any], case: dict[str, Any]) -> tuple[Any, str | None, tuple[float, int]]:
     url = target.get("url")
     if not url:
         raise ValueError("http target requires 'url'")
@@ -225,27 +385,28 @@ def _run_http_target(target: dict[str, Any], case: dict[str, Any]) -> tuple[Any,
             raw_body = resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:400]
-        return None, f"HTTP {exc.code}: {detail}"
+        return None, f"HTTP {exc.code}: {detail}", (0.0, 0)
     except urllib.error.URLError as exc:
-        return None, f"HTTP request failed: {exc.reason}"
+        return None, f"HTTP request failed: {exc.reason}", (0.0, 0)
 
     if target.get("response_format", "text") == "json":
         ok, parsed, err = _parse_json_output(raw_body)
         if not ok:
-            return raw_body, err
+            return raw_body, err, (0.0, 0)
+        meta = _extract_cost_tokens(parsed)
         field = target.get("response_field")
         if field:
             found, val = _get_nested(parsed, field)
             if not found:
-                return parsed, f"Missing response_field {field!r}"
-            return val, None
-        return parsed, None
-    return raw_body.strip() if target.get("strip_output", True) else raw_body, None
+                return parsed, f"Missing response_field {field!r}", meta
+            return val, None, meta
+        return parsed, None, meta
+    return (raw_body.strip() if target.get("strip_output", True) else raw_body), None, (0.0, 0)
 
 
 def _run_python_target(
     target: dict[str, Any], case: dict[str, Any], base_dir: Path
-) -> tuple[Any, str | None]:
+) -> tuple[Any, str | None, tuple[float, int]]:
     spec = target.get("callable")
     if not spec:
         raise ValueError("python target requires 'callable' ('module:fn')")
@@ -264,31 +425,32 @@ def _run_python_target(
         result = fn()
     else:
         result = fn(case_input)
-    return result, None
+    meta = _extract_cost_tokens(result)
+    return result, None, meta
 
 
 def _invoke_target(
     target: dict[str, Any], case: dict[str, Any], base_dir: Path
-) -> tuple[Any, float, str | None]:
+) -> tuple[Any, float, str | None, tuple[float, int]]:
     ttype = target.get("type", "command")
     t0 = time.perf_counter()
     try:
         if ttype == "command":
-            output, err = _run_command_target(target, case, base_dir)
+            output, err, meta = _run_command_target(target, case, base_dir)
         elif ttype == "http":
-            output, err = _run_http_target(target, case)
+            output, err, meta = _run_http_target(target, case)
         elif ttype == "python":
-            output, err = _run_python_target(target, case, base_dir)
+            output, err, meta = _run_python_target(target, case, base_dir)
         else:
             raise ValueError(f"Unsupported target type: {ttype!r}")
     except subprocess.TimeoutExpired:
         elapsed = (time.perf_counter() - t0) * 1000.0
-        return None, elapsed, f"Target timed out after {target.get('timeout_ms', 30000)} ms"
+        return None, elapsed, f"Target timed out after {target.get('timeout_ms', 30000)} ms", (0.0, 0)
     except Exception as exc:
         elapsed = (time.perf_counter() - t0) * 1000.0
-        return None, elapsed, f"Target exception: {exc}"
+        return None, elapsed, f"Target exception: {exc}", (0.0, 0)
     elapsed = (time.perf_counter() - t0) * 1000.0
-    return output, elapsed, err
+    return output, elapsed, err, meta
 
 
 def _grade_exact(
@@ -430,7 +592,7 @@ def _grade_max_latency(
 
 def _grade_python(
     grader: dict[str, Any], output: Any, case: dict[str, Any], base_dir: Path
-) -> tuple[bool, float, str]:
+) -> tuple[bool, float, str, tuple[float, int]]:
     spec = grader.get("callable")
     if not spec:
         raise ValueError("python grader requires 'callable'")
@@ -442,23 +604,35 @@ def _grade_python(
 
     threshold = float(grader.get("pass_threshold", 0.5))
     if isinstance(raw, bool):
-        return raw, 1.0 if raw else 0.0, "passed" if raw else "failed"
+        return raw, 1.0 if raw else 0.0, "passed" if raw else "failed", (0.0, 0)
     if isinstance(raw, (int, float)):
         score = max(0.0, min(1.0, float(raw)))
-        return score >= threshold, score, f"score={score:.3f}"
+        return score >= threshold, score, f"score={score:.3f}", (0.0, 0)
     if isinstance(raw, dict):
         score = float(raw.get("score", 1.0 if raw.get("passed") else 0.0))
         passed = bool(raw.get("passed", score >= threshold))
-        return passed, max(0.0, min(1.0, score)), str(raw.get("reason", ""))
+        return passed, max(0.0, min(1.0, score)), str(raw.get("reason", "")), _extract_cost_tokens(raw)
     raise TypeError(f"python grader returned unsupported type: {type(raw).__name__}")
 
 
 def _grade_judge_command(
-    grader: dict[str, Any], output: Any, case: dict[str, Any], base_dir: Path
-) -> tuple[bool, float, str]:
-    raw_cmd = grader.get("cmd")
+    grader: dict[str, Any],
+    output: Any,
+    case: dict[str, Any],
+    base_dir: Path,
+    judge_cache: JudgeCache | None = None,
+) -> tuple[bool, float, str, tuple[float, int]]:
+    raw_cmd = grader.get("cmd") or grader.get("command")
     if not raw_cmd:
         raise ValueError("judge_command grader requires 'cmd'")
+
+    cache_key: str | None = None
+    if judge_cache is not None:
+        cache_key = JudgeCache.make_key(grader, case, output)
+        cached = judge_cache.get(cache_key)
+        if cached is not None:
+            return bool(cached["passed"]), float(cached["score"]), str(cached.get("reason", "")), (0.0, 0)
+
     use_shell = bool(grader.get("shell", False))
     cmd_arg: str | list[str] = raw_cmd if (isinstance(raw_cmd, str) and use_shell) else (
         shlex.split(raw_cmd) if isinstance(raw_cmd, str) else [str(t) for t in raw_cmd]
@@ -481,23 +655,37 @@ def _grade_judge_command(
     )
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "").strip()[:300]
-        return False, 0.0, f"judge command failed ({proc.returncode}): {err}"
+        return False, 0.0, f"judge command failed ({proc.returncode}): {err}", (0.0, 0)
     ok, parsed, err = _parse_json_output(proc.stdout.strip())
     if not ok or not isinstance(parsed, dict):
-        return False, 0.0, f"judge output must be JSON object: {err}"
+        return False, 0.0, f"judge output must be JSON object: {err}", (0.0, 0)
     threshold = float(grader.get("pass_threshold", 0.7))
     score = float(parsed.get("score", 1.0 if parsed.get("passed") else 0.0))
     score = max(0.0, min(1.0, score))
     passed = bool(parsed.get("passed", score >= threshold))
-    return passed, score, str(parsed.get("reason", ""))
+    raw_reason = parsed.get("reason")
+    if raw_reason is None:
+        raw_reason = parsed.get("reasoning", "")
+    reason = str(raw_reason)
+    meta = _extract_cost_tokens(parsed)
+    if judge_cache is not None and cache_key is not None:
+        judge_cache.set(cache_key, passed, score, reason)
+    return passed, score, reason, meta
 
 
 def _evaluate_grader(
-    grader: dict[str, Any], output: Any, latency_ms: float, case: dict[str, Any], base_dir: Path
-) -> dict[str, Any]:
+    grader: dict[str, Any],
+    output: Any,
+    latency_ms: float,
+    case: dict[str, Any],
+    base_dir: Path,
+    judge_cache: JudgeCache | None = None,
+    redact_judge_reasoning: bool = False,
+) -> tuple[dict[str, Any], tuple[float, int]]:
     gtype = grader.get("type")
     name = grader.get("name") or str(gtype)
     weight = float(grader.get("weight", 1.0))
+    meta = (0.0, 0)
     try:
         if gtype == "exact":
             passed, score, reason = _grade_exact(grader, output, case)
@@ -514,13 +702,18 @@ def _evaluate_grader(
         elif gtype == "max_latency_ms":
             passed, score, reason = _grade_max_latency(grader, latency_ms, case)
         elif gtype == "python":
-            passed, score, reason = _grade_python(grader, output, case, base_dir)
+            passed, score, reason, meta = _grade_python(grader, output, case, base_dir)
         elif gtype == "judge_command":
-            passed, score, reason = _grade_judge_command(grader, output, case, base_dir)
+            passed, score, reason, meta = _grade_judge_command(
+                grader, output, case, base_dir, judge_cache=judge_cache
+            )
         else:
             raise ValueError(f"Unsupported grader type: {gtype!r}")
     except Exception as exc:
         passed, score, reason = False, 0.0, f"grader error: {exc}"
+
+    if redact_judge_reasoning and gtype == "judge_command":
+        reason = "[redacted]"
 
     return {
         "name": name,
@@ -530,14 +723,19 @@ def _evaluate_grader(
         "weight": weight,
         "required": bool(grader.get("required", True)),
         "reason": reason,
-    }
+    }, meta
 
 
-def _evaluate_case(
-    case: dict[str, Any], config: dict[str, Any], base_dir: Path
-) -> dict[str, Any]:
+def _evaluate_single_case(
+    case: dict[str, Any],
+    config: dict[str, Any],
+    base_dir: Path,
+    judge_cache: JudgeCache | None = None,
+    redact_judge_reasoning: bool = False,
+) -> tuple[dict[str, Any], tuple[float, int]]:
     target = config.get("target") or {}
-    output, latency_ms, target_err = _invoke_target(target, case, base_dir)
+    output, latency_ms, target_err, target_meta = _invoke_target(target, case, base_dir)
+    total_cost, total_tokens = target_meta
 
     base_graders = list(config.get("graders") or [])
     case_graders = list(case.get("graders") or [])
@@ -553,11 +751,23 @@ def _evaluate_case(
             "error": target_err,
             "output_preview": _to_text(output)[:240],
             "graders": [],
-        }
+        }, (total_cost, total_tokens)
 
-    grader_results = [
-        _evaluate_grader(g, output, latency_ms, case, base_dir) for g in graders
-    ]
+    grader_results: list[dict[str, Any]] = []
+    for g in graders:
+        res, g_meta = _evaluate_grader(
+            g,
+            output,
+            latency_ms,
+            case,
+            base_dir,
+            judge_cache=judge_cache,
+            redact_judge_reasoning=redact_judge_reasoning,
+        )
+        grader_results.append(res)
+        total_cost += g_meta[0]
+        total_tokens += g_meta[1]
+
     if not grader_results:
         case_score = 1.0
         case_passed = True
@@ -584,7 +794,67 @@ def _evaluate_case(
         "error": None,
         "output_preview": _to_text(output)[:240],
         "graders": grader_results,
+    }, (total_cost, total_tokens)
+
+
+def _evaluate_case(
+    case: dict[str, Any],
+    config: dict[str, Any],
+    base_dir: Path,
+    repeats: int = 1,
+    judge_cache: JudgeCache | None = None,
+    redact_judge_reasoning: bool = False,
+) -> dict[str, Any]:
+    if repeats <= 1:
+        res, (cost, tokens) = _evaluate_single_case(
+            case,
+            config,
+            base_dir,
+            judge_cache=judge_cache,
+            redact_judge_reasoning=redact_judge_reasoning,
+        )
+        if cost > 0:
+            res["_cost_usd"] = cost
+        if tokens > 0:
+            res["_tokens"] = tokens
+        return res
+
+    runs: list[dict[str, Any]] = []
+    total_cost = 0.0
+    total_tokens = 0
+    for _ in range(repeats):
+        res, (cost, tokens) = _evaluate_single_case(
+            case,
+            config,
+            base_dir,
+            judge_cache=judge_cache,
+            redact_judge_reasoning=redact_judge_reasoning,
+        )
+        runs.append(res)
+        total_cost += cost
+        total_tokens += tokens
+
+    pass_count = sum(1 for r in runs if r["passed"])
+    majority_passed = pass_count > (repeats / 2.0)
+    agree_count = sum(1 for r in runs if r["passed"] == majority_passed)
+    representative = next((r for r in runs if r["passed"] == majority_passed), runs[0])
+
+    merged: dict[str, Any] = {
+        "id": representative["id"],
+        "tags": representative["tags"],
+        "passed": bool(majority_passed),
+        "score": round(statistics.mean(r["score"] for r in runs), 4),
+        "latency_ms": round(statistics.mean(r["latency_ms"] for r in runs), 2),
+        "repeat_agreement": round(agree_count / repeats, 4),
+        "error": representative["error"],
+        "output_preview": representative["output_preview"],
+        "graders": representative["graders"],
     }
+    if total_cost > 0:
+        merged["_cost_usd"] = total_cost
+    if total_tokens > 0:
+        merged["_tokens"] = total_tokens
+    return merged
 
 
 def _percentile(sorted_vals: list[float], pct: float) -> float:
@@ -601,13 +871,20 @@ def _percentile(sorted_vals: list[float], pct: float) -> float:
 
 
 def _aggregate(
-    results: list[dict[str, Any]], dataset_path: Path, redact_cases: bool
+    results: list[dict[str, Any]],
+    dataset_path: Path,
+    redact_cases: bool,
+    repeats: int = 1,
+    judge_cache: JudgeCache | None = None,
 ) -> dict[str, Any]:
     total = len(results)
     passed = sum(1 for r in results if r["passed"])
     errors = sum(1 for r in results if r["error"] is not None)
     failed = total - passed
     avg_score = statistics.mean(r["score"] for r in results) if total else 0.0
+
+    total_cost_usd = sum(float(r.pop("_cost_usd", 0.0)) for r in results)
+    total_tokens = sum(int(r.pop("_tokens", 0)) for r in results)
 
     latencies = sorted(r["latency_ms"] for r in results)
     latency_stats = {
@@ -635,18 +912,32 @@ def _aggregate(
         for name, counts in sorted(grader_totals.items())
     }
 
+    summary_block: dict[str, Any] = {
+        "total": total,
+        "passed": passed,
+        "failed": failed,
+        "errors": errors,
+        "pass_rate": round(passed / total, 4) if total else 0.0,
+        "avg_score": round(avg_score, 4),
+    }
+    if repeats > 1:
+        summary_block["repeats"] = repeats
+        summary_block["mean_repeat_agreement"] = (
+            round(statistics.mean(r["repeat_agreement"] for r in results), 4) if results else 1.0
+        )
+    if judge_cache is not None:
+        summary_block["cache_hits"] = judge_cache.hits
+        summary_block["cache_misses"] = judge_cache.misses
+    if total_cost_usd > 0:
+        summary_block["total_cost_usd"] = round(total_cost_usd, 6)
+    if total_tokens > 0:
+        summary_block["total_tokens"] = total_tokens
+
     report: dict[str, Any] = {
         "dataset": str(dataset_path) if not redact_cases else dataset_path.name,
         "redacted": redact_cases,
         "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(),
-        "summary": {
-            "total": total,
-            "passed": passed,
-            "failed": failed,
-            "errors": errors,
-            "pass_rate": round(passed / total, 4) if total else 0.0,
-            "avg_score": round(avg_score, 4),
-        },
+        "summary": summary_block,
         "latency_ms": latency_stats,
         "graders": grader_summary,
     }
@@ -663,13 +954,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dataset", "-d", type=Path, help="Path to JSONL dataset (overrides --split)")
     parser.add_argument("--split", choices=["dev", "holdout"], default="dev", help="Dataset split key from config")
     parser.add_argument("--verify-holdout", type=Path, default=None, help="Verify dataset against SHA-256 lockfile first")
+    parser.add_argument("--verify-suite-lock", type=Path, default=None, help="Verify multi-file suite lockfile before running (exit 2 on mismatch)")
     parser.add_argument("--redact-cases", action="store_true", help="Omit individual case details from stdout and --output")
+    parser.add_argument("--redact-judge-reasoning", action="store_true", help="Replace judge_command reason fields with '[redacted]'")
+    parser.add_argument("--repeats", type=int, default=1, help="Run each case N times and take majority vote (default: 1)")
+    parser.add_argument("--cache-file", type=Path, default=None, help="JSON cache file for judge_command grader results")
+    parser.add_argument("--min-pass-rate", type=float, default=None, help="Optional CI threshold (0.0-1.0); exit 1 if pass_rate < threshold")
     parser.add_argument("--output", "-o", type=Path, default=None, help="Write JSON report to path")
     parser.add_argument("--concurrency", type=int, default=None, help="Parallel worker count (overrides config)")
     parser.add_argument("--limit", type=int, default=None, help="Evaluate only the first N cases")
 
     args = parser.parse_args(argv)
+
+    if args.verify_suite_lock is not None:
+        try:
+            _verify_suite_lock(args.verify_suite_lock)
+        except Exception as exc:
+            print(f"Suite lock verification failed: {exc}", file=sys.stderr)
+            return 2
+
     try:
+        if args.repeats < 1:
+            raise ValueError(f"--repeats must be >= 1, got {args.repeats}")
+        if args.min_pass_rate is not None and not (0.0 <= args.min_pass_rate <= 1.0):
+            raise ValueError(f"--min-pass-rate must be between 0.0 and 1.0, got {args.min_pass_rate}")
+
         config_path = args.config.resolve()
         config = _load_json(config_path)
         base_dir = config_path.parent
@@ -692,29 +1001,73 @@ def main(argv: list[str] | None = None) -> int:
         cases = _load_jsonl(dataset_path)
         if args.limit is not None and args.limit > 0:
             cases = cases[: args.limit]
+
+        judge_cache = JudgeCache(args.cache_file) if args.cache_file is not None else None
     except Exception as exc:
         print(f"Eval setup failed: {exc}", file=sys.stderr)
         return 1
 
     workers = max(1, int(args.concurrency or config.get("concurrency") or 1))
     if workers == 1 or len(cases) <= 1:
-        results = [_evaluate_case(c, config, base_dir) for c in cases]
+        results = [
+            _evaluate_case(
+                c,
+                config,
+                base_dir,
+                repeats=args.repeats,
+                judge_cache=judge_cache,
+                redact_judge_reasoning=args.redact_judge_reasoning,
+            )
+            for c in cases
+        ]
     else:
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            results = list(pool.map(lambda c: _evaluate_case(c, config, base_dir), cases))
+            results = list(
+                pool.map(
+                    lambda c: _evaluate_case(
+                        c,
+                        config,
+                        base_dir,
+                        repeats=args.repeats,
+                        judge_cache=judge_cache,
+                        redact_judge_reasoning=args.redact_judge_reasoning,
+                    ),
+                    cases,
+                )
+            )
 
-    report = _aggregate(results, dataset_path, redact_cases=args.redact_cases)
+    if judge_cache is not None:
+        judge_cache.save()
+
+    report = _aggregate(
+        results,
+        dataset_path,
+        redact_cases=args.redact_cases,
+        repeats=args.repeats,
+        judge_cache=judge_cache,
+    )
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     s = report["summary"]
     lat = report["latency_ms"]
+    extra_parts: list[str] = []
+    if args.repeats > 1:
+        extra_parts.append(f"repeats={args.repeats} agreement={s['mean_repeat_agreement']:.4f}")
+    if judge_cache is not None:
+        extra_parts.append(f"cache_hits={s['cache_hits']} cache_misses={s['cache_misses']}")
+    if "total_cost_usd" in s:
+        extra_parts.append(f"cost=${s['total_cost_usd']:.4f}")
+    if "total_tokens" in s:
+        extra_parts.append(f"tokens={s['total_tokens']}")
+    extra_str = (", " + ", ".join(extra_parts)) if extra_parts else ""
+
     print(
         f"Eval ({report['dataset']}, redacted={report['redacted']}): "
         f"{s['passed']}/{s['total']} passed ({s['pass_rate'] * 100:.1f}%), "
         f"avg_score={s['avg_score']:.4f}, errors={s['errors']}, "
-        f"latency_ms p50={lat['p50']:.1f} p95={lat['p95']:.1f}"
+        f"latency_ms p50={lat['p50']:.1f} p95={lat['p95']:.1f}{extra_str}"
     )
     if not args.redact_cases:
         failed_cases = [r for r in results if not r["passed"]]
@@ -724,6 +1077,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  FAIL {fc['id']} (score={fc['score']:.3f}): {detail}")
         if len(failed_cases) > 10:
             print(f"  ... and {len(failed_cases) - 10} more failing case(s)")
+
+    if args.min_pass_rate is not None and s["pass_rate"] < args.min_pass_rate:
+        print(
+            f"Pass rate {s['pass_rate']:.4f} is below --min-pass-rate {args.min_pass_rate:.4f}",
+            file=sys.stderr,
+        )
+        return 1
 
     return 0
 
