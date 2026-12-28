@@ -32,9 +32,11 @@ export async function GET(request: Request) {
       externalRowId: rawExternalRowId ?? undefined,
       limit: rawLimit !== null && rawLimit.trim().length > 0 ? parsePositiveIntParam(rawLimit, 'limit') : undefined,
     };
-    const db = getDb();
-    const events = listAuditEvents(db, filters);
-    const total = countAuditEvents(db, filters);
+    const db = await getDb();
+    const [events, total] = await Promise.all([
+      listAuditEvents(db, filters),
+      countAuditEvents(db, filters),
+    ]);
 
     return jsonOk({ events, total });
   } catch (err) {

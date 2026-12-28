@@ -18,7 +18,8 @@ export async function GET(request: Request) {
         ? parsePositiveIntParam(rawDatasetId, 'datasetId')
         : undefined;
 
-    const payload = exportGoldDataset(getDb(), { format: rawFormat, datasetId });
+    const db = await getDb();
+    const payload = await exportGoldDataset(db, { format: rawFormat, datasetId });
     const filename = datasetId !== undefined ? `gold-dataset-${datasetId}.${rawFormat}` : `gold-dataset.${rawFormat}`;
     const contentType = rawFormat === 'csv' ? 'text/csv; charset=utf-8' : 'application/x-ndjson; charset=utf-8';
 

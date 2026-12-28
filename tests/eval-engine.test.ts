@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type Database from 'better-sqlite3';
-import { createDbClient } from '@/lib/db/client';
+import type { EvalDb } from '@/lib/db/adapter';
+import { createMemoryDb } from '@/lib/db/client';
 import { evaluateWithDemoJudge } from '@/lib/eval/demo-judge';
 import { evaluateWithGeminiJudge } from '@/lib/eval/gemini-judge';
 import { JudgeOutputSchema, parseJudgeJsonString } from '@/lib/eval/judge-schema';
@@ -9,19 +9,19 @@ import { DeterministicRulesConfigSchema, parseRubricRow, RubricCriterionSchema, 
 import { seedEnterpriseRag } from '@/lib/seed/enterprise-rag';
 
 describe('Hybrid Eval Engine (Demo Mode + Gemini Adapter)', () => {
-  const dbs: Database.Database[] = [];
-  const openSeededDb = () => {
-    const db = createDbClient(':memory:');
+  const dbs: EvalDb[] = [];
+  const openSeededDb = async () => {
+    const db = await createMemoryDb();
     dbs.push(db);
-    return { db, ...seedEnterpriseRag(db) };
+    return { db, ...(await seedEnterpriseRag(db)) };
   };
 
-  afterEach(() => {
-    while (dbs.length > 0) dbs.pop()?.close();
+  afterEach(async () => {
+    while (dbs.length > 0) await dbs.pop()?.close?.();
   });
 
   it('runs Demo Mode on the 18 seeded rows with 9 auto_approved and 9 needs_review, ordered SSE events, 20 audit_events, and gold promotion', async () => {
-    const { db, datasetId, rubricId } = openSeededDb();
+    const { db, datasetId, rubricId } = await openSeededDb();
     const events: PipelineStageEvent[] = [];
     const summary = await executeEvalRun(db, { datasetId, rubricId, mode: 'demo', onEvent: (ev) => events.push(ev) });
 
@@ -61,31 +61,36 @@ describe('Hybrid Eval Engine (Demo Mode + Gemini Adapter)', () => {
       .map((e) => e.stage);
     expect(row1Stages).toEqual(['intake', 'deterministic', 'judge', 'confidence_gate', 'routed', 'audit']);
 
-    const auditRows = db.prepare(`SELECT event_type FROM audit_events WHERE run_id = ? ORDER BY id ASC`).all(summary.runId) as Array<{ event_type: string }>;
+    const auditRows = await db.all<{ event_type: string }>(
+      `SELECT event_type FROM audit_events WHERE run_id = ? ORDER BY id ASC`,
+      [summary.runId],
+    );
     expect(auditRows).toHaveLength(20);
     expect(auditRows[0]?.event_type).toBe('run_started');
     expect(auditRows[19]?.event_type).toBe('run_completed');
 
-    const goldRows = db.prepare(`SELECT is_gold, gold_answer, model_output FROM dataset_rows WHERE dataset_id = ?`).all(datasetId) as Array<{
-      is_gold: number;
-      gold_answer: string | null;
-      model_output: string;
-    }>;
+    const goldRows = await db.all<{ is_gold: number; gold_answer: string | null; model_output: string }>(
+      `SELECT is_gold, gold_answer, model_output FROM dataset_rows WHERE dataset_id = ?`,
+      [datasetId],
+    );
     const promoted = goldRows.filter((r) => r.is_gold === 1);
     expect(promoted).toHaveLength(9);
     for (const p of promoted) expect(p.gold_answer).toBe(p.model_output);
   });
 
   it('routes the 3 high-confidence hallucinations to auto_rejected when auto_reject_high_confidence is enabled', async () => {
-    const { db, datasetId, rubricId } = openSeededDb();
-    const base = db.prepare(`SELECT name, criteria_json, pass_threshold, confidence_threshold, deterministic_rules_json FROM rubrics WHERE id = ?`).get(rubricId) as {
+    const { db, datasetId, rubricId } = await openSeededDb();
+    const base = await db.get<{
       name: string; criteria_json: string; pass_threshold: number; confidence_threshold: number; deterministic_rules_json: string;
-    };
-    const v2Info = db
-      .prepare(`INSERT INTO rubrics (name, version, criteria_json, pass_threshold, confidence_threshold, deterministic_rules_json, auto_reject_high_confidence) VALUES (?, 2, ?, ?, ?, ?, 1)`)
-      .run(base.name, base.criteria_json, base.pass_threshold, base.confidence_threshold, base.deterministic_rules_json);
+    }>(`SELECT name, criteria_json, pass_threshold, confidence_threshold, deterministic_rules_json FROM rubrics WHERE id = ?`, [rubricId]);
+    expect(base).toBeDefined();
+    const v2 = await db.get<{ id: number }>(
+      `INSERT INTO rubrics (name, version, criteria_json, pass_threshold, confidence_threshold, deterministic_rules_json, auto_reject_high_confidence)
+       VALUES (?, 2, ?, ?, ?, ?, 1) RETURNING id`,
+      [base!.name, base!.criteria_json, base!.pass_threshold, base!.confidence_threshold, base!.deterministic_rules_json],
+    );
 
-    const summary = await executeEvalRun(db, { datasetId, rubricId: Number(v2Info.lastInsertRowid), mode: 'demo' });
+    const summary = await executeEvalRun(db, { datasetId, rubricId: v2!.id, mode: 'demo' });
     expect(summary.autoApprovedCount).toBe(9);
     expect(summary.autoRejectedCount).toBe(3);
     expect(summary.needsReviewCount).toBe(6);
@@ -93,8 +98,8 @@ describe('Hybrid Eval Engine (Demo Mode + Gemini Adapter)', () => {
   });
 
   it('fails closed in Gemini adapter on missing key, API error, malformed JSON, and schema mismatch, while passing valid JSON', async () => {
-    const { db, rubricId } = openSeededDb();
-    const rubric = parseRubricRow(db.prepare(`SELECT * FROM rubrics WHERE id = ?`).get(rubricId));
+    const { db, rubricId } = await openSeededDb();
+    const rubric = parseRubricRow(await db.get(`SELECT * FROM rubrics WHERE id = ?`, [rubricId]));
     expect(RubricCriterionSchema.safeParse(rubric.criteria[0]).success).toBe(true);
     expect(DeterministicRulesConfigSchema.safeParse(rubric.deterministicRules).success).toBe(true);
 
@@ -103,7 +108,6 @@ describe('Hybrid Eval Engine (Demo Mode + Gemini Adapter)', () => {
       contextText: 'Configure SAML 2.0 under Settings -> Security.', modelOutput: 'Go to Settings -> Security to configure SAML 2.0.',
     };
 
-    // 5. Demo Judge handles negated tier answers & short valid outputs cleanly
     const negatedTier = parseJudgeJsonString(
       evaluateWithDemoJudge(
         { id: 91, externalRowId: 'C-1', inputText: 'Starter BAA?', contextText: 'BAA is only on Enterprise plans.', modelOutput: 'No, not available on Starter plans; only on Enterprise plans.' },
@@ -164,10 +168,10 @@ describe('Hybrid Eval Engine (Demo Mode + Gemini Adapter)', () => {
       expect(parsed.ok && parsed.value.totalScore).toBe(0.93);
     }
 
-    const singleDb = createDbClient(':memory:');
+    const singleDb = await createMemoryDb();
     dbs.push(singleDb);
-    const seeded2 = seedEnterpriseRag(singleDb);
-    singleDb.prepare(`DELETE FROM dataset_rows WHERE dataset_id = ? AND external_row_id > 'ROW-002'`).run(seeded2.datasetId);
+    const seeded2 = await seedEnterpriseRag(singleDb);
+    await singleDb.run(`DELETE FROM dataset_rows WHERE dataset_id = ? AND external_row_id > 'ROW-002'`, [seeded2.datasetId]);
 
     let callIndex = 0;
     const geminiSummary = await executeEvalRun(singleDb, {
@@ -192,8 +196,11 @@ describe('Hybrid Eval Engine (Demo Mode + Gemini Adapter)', () => {
   });
 
   it('preserves human-curated gold_answer across repeated runs, tolerates throwing onEvent, and marks fatal DB errors failed', async () => {
-    const { db, datasetId, rubricId } = openSeededDb();
-    db.prepare(`UPDATE dataset_rows SET is_gold = 1, gold_answer = 'Curated human answer' WHERE dataset_id = ? AND external_row_id = 'ROW-001'`).run(datasetId);
+    const { db, datasetId, rubricId } = await openSeededDb();
+    await db.run(
+      `UPDATE dataset_rows SET is_gold = 1, gold_answer = 'Curated human answer' WHERE dataset_id = ? AND external_row_id = 'ROW-001'`,
+      [datasetId],
+    );
 
     const summary = await executeEvalRun(db, {
       datasetId, rubricId, mode: 'demo',
@@ -201,15 +208,20 @@ describe('Hybrid Eval Engine (Demo Mode + Gemini Adapter)', () => {
     });
     expect(summary.status).toBe('completed');
     expect(summary.autoApprovedCount).toBe(9);
-    const row1 = db.prepare(`SELECT is_gold, gold_answer FROM dataset_rows WHERE dataset_id = ? AND external_row_id = 'ROW-001'`).get(datasetId) as { is_gold: number; gold_answer: string };
+    const row1 = await db.get<{ is_gold: number; gold_answer: string }>(
+      `SELECT is_gold, gold_answer FROM dataset_rows WHERE dataset_id = ? AND external_row_id = 'ROW-001'`,
+      [datasetId],
+    );
     expect(row1).toEqual({ is_gold: 1, gold_answer: 'Curated human answer' });
 
-    // Fatal DB error mid-run: trigger failure on eval_results insert
-    db.exec(`CREATE TRIGGER fail_results_insert BEFORE INSERT ON eval_results BEGIN SELECT RAISE(ABORT, 'disk full'); END;`);
+    await db.exec(`CREATE TRIGGER fail_results_insert BEFORE INSERT ON eval_results BEGIN SELECT RAISE(ABORT, 'disk full'); END;`);
     await expect(executeEvalRun(db, { datasetId, rubricId, mode: 'demo' })).rejects.toThrow('disk full');
-    const failedRun = db.prepare(`SELECT id, status FROM eval_runs ORDER BY id DESC LIMIT 1`).get() as { id: number; status: string };
-    expect(failedRun.status).toBe('failed');
-    const failAudit = db.prepare(`SELECT event_type, new_status FROM audit_events WHERE run_id = ? ORDER BY id DESC LIMIT 1`).get(failedRun.id) as { event_type: string; new_status: string };
+    const failedRun = await db.get<{ id: number; status: string }>(`SELECT id, status FROM eval_runs ORDER BY id DESC LIMIT 1`);
+    expect(failedRun?.status).toBe('failed');
+    const failAudit = await db.get<{ event_type: string; new_status: string }>(
+      `SELECT event_type, new_status FROM audit_events WHERE run_id = ? ORDER BY id DESC LIMIT 1`,
+      [failedRun!.id],
+    );
     expect(failAudit).toEqual({ event_type: 'run_failed', new_status: 'failed' });
   });
 });

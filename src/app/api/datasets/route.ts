@@ -10,7 +10,8 @@ const SeedActionSchema = z.object({ action: z.literal('seed') }).strict();
 
 export async function GET() {
   try {
-    return jsonOk({ datasets: listDatasets(getDb()) });
+    const db = await getDb();
+    return jsonOk({ datasets: await listDatasets(db) });
   } catch (err) {
     return handleRouteError(err);
   }
@@ -19,12 +20,12 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const body = await parseJsonBody(request);
-    const db = getDb();
+    const db = await getDb();
     if (SeedActionSchema.safeParse(body).success) {
-      const seeded = seedEnterpriseRag(db);
-      return jsonOk({ seeded, datasets: listDatasets(db) }, 200);
+      const seeded = await seedEnterpriseRag(db);
+      return jsonOk({ seeded, datasets: await listDatasets(db) }, 200);
     }
-    const dataset = createDatasetFromUpload(db, body);
+    const dataset = await createDatasetFromUpload(db, body);
     return jsonOk({ dataset }, 201);
   } catch (err) {
     return handleRouteError(err);

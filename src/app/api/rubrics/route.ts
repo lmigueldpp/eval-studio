@@ -6,7 +6,8 @@ export const dynamic = 'force-dynamic';
 
 export async function GET() {
   try {
-    return jsonOk({ rubrics: listRubrics(getDb()) });
+    const db = await getDb();
+    return jsonOk({ rubrics: await listRubrics(db) });
   } catch (err) {
     return handleRouteError(err);
   }
@@ -15,7 +16,8 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const body = await parseJsonBody(request);
-    const rubric = createRubricVersion(getDb(), body);
+    const db = await getDb();
+    const rubric = await createRubricVersion(db, body);
     return jsonOk({ rubric }, 201);
   } catch (err) {
     return handleRouteError(err);

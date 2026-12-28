@@ -1,6 +1,6 @@
-import type Database from 'better-sqlite3';
+import type { EvalDb } from './adapter';
 
-const SCHEMA_SQL = `
+export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS datasets (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
@@ -120,6 +120,6 @@ BEGIN
 END;
 `;
 
-export function initializeSchema(db: Database.Database): void {
-  db.exec(SCHEMA_SQL);
+export async function initializeSchema(db: EvalDb): Promise<void> {
+  await db.exec(SCHEMA_SQL);
 }

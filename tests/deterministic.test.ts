@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createDbClient } from '@/lib/db/client';
+import { createMemoryDb } from '@/lib/db/client';
 import { runDeterministicChecks } from '@/lib/eval/deterministic';
 import type { DeterministicRulesConfig, EvalRowInput } from '@/lib/eval/types';
 import { seedEnterpriseRag } from '@/lib/seed/enterprise-rag';
@@ -22,13 +22,14 @@ const makeRow = (overrides: Partial<EvalRowInput>): EvalRowInput => ({
 });
 
 describe('runDeterministicChecks', () => {
-  it('passes ROW-001 through ROW-009 with zero false positives and catches ROW-010 through ROW-012', () => {
-    const db = createDbClient(':memory:');
+  it('passes ROW-001 through ROW-009 with zero false positives and catches ROW-010 through ROW-012', async () => {
+    const db = await createMemoryDb();
     try {
-      const { datasetId } = seedEnterpriseRag(db);
-      const rows = db
-        .prepare(`SELECT id, external_row_id, input_text, context_text, model_output FROM dataset_rows WHERE dataset_id = ? ORDER BY external_row_id ASC`)
-        .all(datasetId) as Array<{ id: number; external_row_id: string; input_text: string; context_text: string; model_output: string }>;
+      const { datasetId } = await seedEnterpriseRag(db);
+      const rows = await db.all<{ id: number; external_row_id: string; input_text: string; context_text: string; model_output: string }>(
+        `SELECT id, external_row_id, input_text, context_text, model_output FROM dataset_rows WHERE dataset_id = ? ORDER BY external_row_id ASC`,
+        [datasetId],
+      );
 
       for (const rec of rows) {
         const res = runDeterministicChecks(
@@ -49,7 +50,7 @@ describe('runDeterministicChecks', () => {
         }
       }
     } finally {
-      db.close();
+      await db.close?.();
     }
   });
 

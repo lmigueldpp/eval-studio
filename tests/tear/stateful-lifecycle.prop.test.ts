@@ -5,7 +5,8 @@ import { describe, expect } from 'vitest';
 import { gen, property } from '@anomaly/tear/pbt';
 import { propTest } from '@anomaly/tear/pbt/vitest';
 import { GET as getRunStream } from '@/app/api/runs/[runId]/stream/route';
-import { createDbClient } from '@/lib/db/client';
+import type { EvalDb } from '@/lib/db/adapter';
+import { createDbClient, createMemoryDb } from '@/lib/db/client';
 import { computeRunMetrics, type EvalResultMetricInput } from '@/lib/eval/metrics';
 import { createPendingEvalRun, executeEvalRun } from '@/lib/eval/runner';
 import type { HumanVerdict, RoutingStatus } from '@/lib/eval/types';
@@ -14,59 +15,56 @@ import { exportGoldDataset } from '@/lib/studio/exports';
 import { submitHumanReview } from '@/lib/studio/review';
 import { startEvalRunAsync, subscribeToRunStream } from '@/lib/studio/run-stream';
 
-function createSmallTestDb(rowCount: number) {
-  const db = createDbClient(':memory:');
-  const { datasetId: seedDatasetId, rubricId } = seedEnterpriseRag(db);
+async function createSmallTestDb(rowCount: number) {
+  const db = await createMemoryDb();
+  const { datasetId: seedDatasetId, rubricId } = await seedEnterpriseRag(db);
   if (rowCount === 18) {
     return { db, datasetId: seedDatasetId, rubricId };
   }
-  const dsRes = db
-    .prepare(`INSERT INTO datasets (name, description, source_type, row_count) VALUES ('small-pbt', '', 'jsonl', ?)`)
-    .run(rowCount);
-  const datasetId = Number(dsRes.lastInsertRowid);
-  const seedRows = db
-    .prepare(
-      `SELECT external_row_id, input_text, context_text, model_output, reference_answer, metadata_json
-       FROM dataset_rows WHERE dataset_id = ? ORDER BY id ASC`,
-    )
-    .all(seedDatasetId) as Array<{
+  const dsRes = await db.get<{ id: number }>(
+    `INSERT INTO datasets (name, description, source_type, row_count) VALUES ('small-pbt', '', 'jsonl', ?) RETURNING id`,
+    [rowCount],
+  );
+  const datasetId = dsRes!.id;
+  const seedRows = await db.all<{
     external_row_id: string;
     input_text: string;
     context_text: string;
     model_output: string;
     reference_answer: string | null;
     metadata_json: string | null;
-  }>;
-
-  const insert = db.prepare(
-    `INSERT INTO dataset_rows (dataset_id, external_row_id, input_text, context_text, model_output, reference_answer, metadata_json, is_gold, gold_answer)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL)`,
+  }>(
+    `SELECT external_row_id, input_text, context_text, model_output, reference_answer, metadata_json
+     FROM dataset_rows WHERE dataset_id = ? ORDER BY id ASC`,
+    [seedDatasetId],
   );
+
   // Ensure a mix of clean pass (index 0) and deterministic failure (index 9) so reviews always have targets
   const picks = [seedRows[0]!, seedRows[9]!, seedRows[15]!, seedRows[1]!];
-  for (let i = 0; i < rowCount; i++) {
-    const src = picks[i % picks.length]!;
-    insert.run(
-      datasetId,
-      `PBT-ROW-${i + 1}`,
-      src.input_text,
-      src.context_text,
-      src.model_output,
-      src.reference_answer,
-      src.metadata_json,
-    );
-  }
+  await db.batch(
+    Array.from({ length: rowCount }, (_, i) => {
+      const src = picks[i % picks.length]!;
+      return {
+        sql: `INSERT INTO dataset_rows (dataset_id, external_row_id, input_text, context_text, model_output, reference_answer, metadata_json, is_gold, gold_answer)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL)`,
+        params: [
+          datasetId,
+          `PBT-ROW-${i + 1}`,
+          src.input_text,
+          src.context_text,
+          src.model_output,
+          src.reference_answer,
+          src.metadata_json,
+        ],
+      };
+    }),
+  );
   return { db, datasetId, rubricId };
 }
 
-function getDbRunMetrics(db: ReturnType<typeof createDbClient>, runId: number, rubricId: number) {
-  const rubric = db.prepare(`SELECT pass_threshold FROM rubrics WHERE id = ?`).get(rubricId) as { pass_threshold: number };
-  const rows = db
-    .prepare(
-      `SELECT row_id, deterministic_passed, judge_raw_valid, total_score, confidence, routing_status, human_verdict
-       FROM eval_results WHERE run_id = ? ORDER BY id ASC`,
-    )
-    .all(runId) as Array<{
+async function getDbRunMetrics(db: EvalDb, runId: number, rubricId: number) {
+  const rubric = await db.get<{ pass_threshold: number }>(`SELECT pass_threshold FROM rubrics WHERE id = ?`, [rubricId]);
+  const rows = await db.all<{
     row_id: number;
     deterministic_passed: number;
     judge_raw_valid: number;
@@ -74,7 +72,11 @@ function getDbRunMetrics(db: ReturnType<typeof createDbClient>, runId: number, r
     confidence: number;
     routing_status: RoutingStatus;
     human_verdict: HumanVerdict;
-  }>;
+  }>(
+    `SELECT row_id, deterministic_passed, judge_raw_valid, total_score, confidence, routing_status, human_verdict
+     FROM eval_results WHERE run_id = ? ORDER BY id ASC`,
+    [runId],
+  );
   const inputs: EvalResultMetricInput[] = rows.map((r) => ({
     rowId: r.row_id,
     deterministicPassed: r.deterministic_passed === 1,
@@ -84,7 +86,7 @@ function getDbRunMetrics(db: ReturnType<typeof createDbClient>, runId: number, r
     routingStatus: r.routing_status,
     humanVerdict: r.human_verdict,
   }));
-  return computeRunMetrics(inputs, rubric.pass_threshold);
+  return computeRunMetrics(inputs, rubric!.pass_threshold);
 }
 
 describe('stateful lifecycle invariants (PBT)', () => {
@@ -95,9 +97,10 @@ describe('stateful lifecycle invariants (PBT)', () => {
       gen.constantFrom<'approved' | 'rejected' | 'edited'>('approved', 'rejected', 'edited'),
       async (rowCount, verdict, cx) => {
         cx.collect(`${rowCount}:${verdict}`);
-        const { db, datasetId, rubricId } = createSmallTestDb(rowCount);
+        const { db, datasetId, rubricId } = await createSmallTestDb(rowCount);
         try {
           let reviewedMidRun = false;
+          let midRunReviewPromise: Promise<unknown> | null = null;
           const summary = await executeEvalRun(db, {
             datasetId,
             rubricId,
@@ -108,32 +111,39 @@ describe('stateful lifecycle invariants (PBT)', () => {
                 event.type === 'row_stage' &&
                 event.stage === 'audit'
               ) {
-                const inserted = db
-                  .prepare(`SELECT id FROM eval_results WHERE run_id = ? AND row_id = ?`)
-                  .get(event.runId, event.rowId) as { id: number } | undefined;
-                if (inserted) {
-                  reviewedMidRun = true;
-                  submitHumanReview(db, {
-                    resultId: inserted.id,
-                    verdict,
-                    rationale: 'Mid-run review',
-                    ...(verdict === 'edited' ? { goldAnswer: 'Mid-run edited gold' } : {}),
-                  });
-                }
+                reviewedMidRun = true;
+                midRunReviewPromise = (async () => {
+                  const inserted = await db.get<{ id: number }>(
+                    `SELECT id FROM eval_results WHERE run_id = ? AND row_id = ?`,
+                    [event.runId, event.rowId],
+                  );
+                  if (inserted) {
+                    await submitHumanReview(db, {
+                      resultId: inserted.id,
+                      verdict,
+                      rationale: 'Mid-run review',
+                      ...(verdict === 'edited' ? { goldAnswer: 'Mid-run edited gold' } : {}),
+                    });
+                  }
+                })();
               }
             },
           });
+          if (midRunReviewPromise) {
+            await midRunReviewPromise;
+          }
 
-          const runRow = db
-            .prepare(`SELECT status, passed_count, escalated_count FROM eval_runs WHERE id = ?`)
-            .get(summary.runId) as { status: string; passed_count: number; escalated_count: number };
-          const metrics = getDbRunMetrics(db, summary.runId, rubricId);
+          const runRow = await db.get<{ status: string; passed_count: number; escalated_count: number }>(
+            `SELECT status, passed_count, escalated_count FROM eval_runs WHERE id = ?`,
+            [summary.runId],
+          );
+          const metrics = await getDbRunMetrics(db, summary.runId, rubricId);
 
-          expect(runRow.status).toBe('completed');
-          expect(runRow.passed_count).toBe(metrics.passedCount);
-          expect(runRow.escalated_count).toBe(metrics.escalatedCount);
+          expect(runRow!.status).toBe('completed');
+          expect(runRow!.passed_count).toBe(metrics.passedCount);
+          expect(runRow!.escalated_count).toBe(metrics.escalatedCount);
         } finally {
-          db.close();
+          await db.close?.();
         }
       },
     )
@@ -148,34 +158,35 @@ describe('stateful lifecycle invariants (PBT)', () => {
       gen.int(0, 2),
       async (editedGold, targetIdx, cx) => {
         cx.collect(`idx=${targetIdx}`);
-        const { db, datasetId, rubricId } = createSmallTestDb(3);
+        const { db, datasetId, rubricId } = await createSmallTestDb(3);
         try {
           const summary = await executeEvalRun(db, { datasetId, rubricId, mode: 'demo' });
           const target = summary.results[targetIdx]!;
 
-          submitHumanReview(db, {
+          await submitHumanReview(db, {
             resultId: target.resultId,
             verdict: 'edited',
             goldAnswer: editedGold,
             rationale: 'First edit',
           });
-          submitHumanReview(db, {
+          await submitHumanReview(db, {
             resultId: target.resultId,
             verdict: 'approved',
             rationale: 'Now approve original model output',
           });
 
-          const row = db
-            .prepare(`SELECT is_gold, gold_answer, model_output FROM dataset_rows WHERE id = ?`)
-            .get(target.rowId) as { is_gold: number; gold_answer: string | null; model_output: string };
+          const row = await db.get<{ is_gold: number; gold_answer: string | null; model_output: string }>(
+            `SELECT is_gold, gold_answer, model_output FROM dataset_rows WHERE id = ?`,
+            [target.rowId],
+          );
 
-          expect(row.is_gold).toBe(1);
-          expect(row.gold_answer).toBe(row.model_output);
+          expect(row!.is_gold).toBe(1);
+          expect(row!.gold_answer).toBe(row!.model_output);
 
-          const goldJsonl = exportGoldDataset(db, { format: 'jsonl', datasetId });
+          const goldJsonl = await exportGoldDataset(db, { format: 'jsonl', datasetId });
           expect(goldJsonl).not.toContain(editedGold);
         } finally {
-          db.close();
+          await db.close?.();
         }
       },
     )
@@ -189,9 +200,9 @@ describe('stateful lifecycle invariants (PBT)', () => {
       gen.int(2, 3),
       async (rowCount, cx) => {
         cx.collect(`rows=${rowCount}`);
-        const { db, datasetId, rubricId } = createSmallTestDb(rowCount);
+        const { db, datasetId, rubricId } = await createSmallTestDb(rowCount);
         try {
-          const pending = createPendingEvalRun(db, { datasetId, rubricId, mode: 'demo' });
+          const pending = await createPendingEvalRun(db, { datasetId, rubricId, mode: 'demo' });
           await executeEvalRun(db, { datasetId, rubricId, mode: 'demo', existingRunId: pending.runId });
 
           try {
@@ -200,13 +211,14 @@ describe('stateful lifecycle invariants (PBT)', () => {
             // Rejecting duplicate execution is acceptable, corrupting persisted status is not
           }
 
-          const runRow = db
-            .prepare(`SELECT status, passed_count, escalated_count FROM eval_runs WHERE id = ?`)
-            .get(pending.runId) as { status: string; passed_count: number; escalated_count: number };
+          const runRow = await db.get<{ status: string; passed_count: number; escalated_count: number }>(
+            `SELECT status, passed_count, escalated_count FROM eval_runs WHERE id = ?`,
+            [pending.runId],
+          );
 
-          expect(runRow.status).toBe('completed');
+          expect(runRow!.status).toBe('completed');
         } finally {
-          db.close();
+          await db.close?.();
         }
       },
     )
@@ -224,7 +236,7 @@ describe('stateful lifecycle invariants (PBT)', () => {
         const dbPath = path.join(tmpDir, 'stream.db');
         const prevEnv = process.env.EVAL_STUDIO_DB_PATH;
         const g = globalThis as {
-          evalStudioDb?: ReturnType<typeof createDbClient>;
+          evalStudioDb?: EvalDb;
           evalStudioRunChannels?: Map<
             number,
             {
@@ -235,36 +247,37 @@ describe('stateful lifecycle invariants (PBT)', () => {
             }
           >;
         };
-        if (g.evalStudioDb?.open) g.evalStudioDb.close();
+        if (g.evalStudioDb?.isOpen?.()) await g.evalStudioDb.close?.();
         g.evalStudioDb = undefined;
         process.env.EVAL_STUDIO_DB_PATH = dbPath;
 
-        const db = createDbClient(dbPath);
+        const db = await createDbClient(dbPath);
         try {
-          const { datasetId, rubricId } = seedEnterpriseRag(db);
-          const dsRes = db
-            .prepare(`INSERT INTO datasets (name, description, source_type, row_count) VALUES ('sse-pbt', '', 'jsonl', 3)`)
-            .run();
-          const localDatasetId = Number(dsRes.lastInsertRowid);
-          const rows = db
-            .prepare(`SELECT external_row_id, input_text, context_text, model_output, reference_answer, metadata_json FROM dataset_rows WHERE dataset_id = ? ORDER BY id ASC LIMIT 3`)
-            .all(datasetId) as Array<{
+          const { datasetId, rubricId } = await seedEnterpriseRag(db);
+          const dsRes = await db.get<{ id: number }>(
+            `INSERT INTO datasets (name, description, source_type, row_count) VALUES ('sse-pbt', '', 'jsonl', 3) RETURNING id`,
+          );
+          const localDatasetId = dsRes!.id;
+          const rows = await db.all<{
             external_row_id: string;
             input_text: string;
             context_text: string;
             model_output: string;
             reference_answer: string | null;
             metadata_json: string | null;
-          }>;
-          const ins = db.prepare(
-            `INSERT INTO dataset_rows (dataset_id, external_row_id, input_text, context_text, model_output, reference_answer, metadata_json, is_gold, gold_answer)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL)`,
+          }>(
+            `SELECT external_row_id, input_text, context_text, model_output, reference_answer, metadata_json FROM dataset_rows WHERE dataset_id = ? ORDER BY id ASC LIMIT 3`,
+            [datasetId],
           );
-          rows.forEach((r, i) =>
-            ins.run(localDatasetId, `SSE-${i}`, r.input_text, r.context_text, r.model_output, r.reference_answer, r.metadata_json),
+          await db.batch(
+            rows.map((r, i) => ({
+              sql: `INSERT INTO dataset_rows (dataset_id, external_row_id, input_text, context_text, model_output, reference_answer, metadata_json, is_gold, gold_answer)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL)`,
+              params: [localDatasetId, `SSE-${i}`, r.input_text, r.context_text, r.model_output, r.reference_answer, r.metadata_json],
+            })),
           );
 
-          const started = startEvalRunAsync(db, {
+          const started = await startEvalRunAsync(db, {
             datasetId: localDatasetId,
             rubricId,
             mode: 'demo',
@@ -289,7 +302,7 @@ describe('stateful lifecycle invariants (PBT)', () => {
               unsub();
             };
             let seen = 0;
-            unsub = subscribeToRunStream(
+            unsub = await subscribeToRunStream(
               db,
               started.runId,
               () => {
@@ -307,7 +320,7 @@ describe('stateful lifecycle invariants (PBT)', () => {
 
             // Also verify throwing onEvent during replay never registers listeners
             let thrownSeen = 0;
-            subscribeToRunStream(
+            await subscribeToRunStream(
               db,
               started.runId,
               () => {
@@ -338,10 +351,10 @@ describe('stateful lifecycle invariants (PBT)', () => {
             await new Promise((r) => setTimeout(r, 15));
           }
         } finally {
-          const cached = (globalThis as { evalStudioDb?: ReturnType<typeof createDbClient> }).evalStudioDb;
-          if (cached?.open) cached.close();
+          const cached = (globalThis as { evalStudioDb?: EvalDb }).evalStudioDb;
+          if (cached?.isOpen?.()) await cached.close?.();
           g.evalStudioDb = undefined;
-          db.close();
+          await db.close?.();
           if (prevEnv === undefined) delete process.env.EVAL_STUDIO_DB_PATH;
           else process.env.EVAL_STUDIO_DB_PATH = prevEnv;
           fs.rmSync(tmpDir, { recursive: true, force: true });

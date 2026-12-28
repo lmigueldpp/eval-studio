@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3';
+import type { BatchStatement, EvalDb } from '@/lib/db/adapter';
 import { evaluateWithDemoJudge } from './demo-judge';
 import { runDeterministicChecks } from './deterministic';
 import { evaluateWithGeminiJudge, type GeminiGenerateContentFn } from './gemini-judge';
@@ -33,92 +33,118 @@ interface CreatePendingEvalRunOptions {
   modelName?: string;
 }
 
-export function createPendingEvalRun(
-  db: Database.Database,
+export async function createPendingEvalRun(
+  db: EvalDb,
   options: CreatePendingEvalRunOptions,
-): { runId: number; totalRows: number; modelName: string } {
-  const dataset = db.prepare(`SELECT id FROM datasets WHERE id = ?`).get(options.datasetId) as { id: number } | undefined;
+): Promise<{ runId: number; totalRows: number; modelName: string }> {
+  const dataset = await db.get<{ id: number }>(`SELECT id FROM datasets WHERE id = ?`, [options.datasetId]);
   if (!dataset) throw new Error(`Dataset ${options.datasetId} not found`);
 
-  const rawRubric = db.prepare(`SELECT * FROM rubrics WHERE id = ?`).get(options.rubricId);
+  const rawRubric = await db.get(`SELECT * FROM rubrics WHERE id = ?`, [options.rubricId]);
   if (!rawRubric) throw new Error(`Rubric ${options.rubricId} not found`);
   parseRubricRow(rawRubric);
 
-  const countRow = db
-    .prepare(`SELECT COUNT(*) AS count FROM dataset_rows WHERE dataset_id = ?`)
-    .get(options.datasetId) as { count: number };
-  if (countRow.count === 0) throw new Error(`Dataset ${options.datasetId} has no rows to evaluate`);
+  const countRow = await db.get<{ count: number }>(
+    `SELECT COUNT(*) AS count FROM dataset_rows WHERE dataset_id = ?`,
+    [options.datasetId],
+  );
+  const totalRows = countRow?.count ?? 0;
+  if (totalRows === 0) throw new Error(`Dataset ${options.datasetId} has no rows to evaluate`);
 
   const modelName = options.modelName ?? (options.mode === 'demo' ? 'demo-evaluator-v1' : 'gemini-2.5-flash');
-  const runId = db.transaction(() => {
-    const info = db
-      .prepare(
-        `INSERT INTO eval_runs (dataset_id, rubric_id, mode, model_name, status, total_rows, passed_count, escalated_count)
-         VALUES (?, ?, ?, ?, 'running', ?, 0, 0)`,
+  const insertedRun = await db.get<{ id: number }>(
+    `INSERT INTO eval_runs (dataset_id, rubric_id, mode, model_name, status, total_rows, passed_count, escalated_count)
+     VALUES (?, ?, ?, ?, 'running', ?, 0, 0)
+     RETURNING id`,
+    [options.datasetId, options.rubricId, options.mode, modelName, totalRows],
+  );
+  if (!insertedRun) throw new Error('Failed to create pending eval run');
+  const runId = insertedRun.id;
+
+  await db.batch([
+    {
+      sql: `INSERT INTO audit_events (run_id, result_id, row_id, actor_type, event_type, previous_status, new_status, payload_json)
+            VALUES (?, NULL, NULL, 'system', 'run_started', NULL, 'running', ?)`,
+      params: [
+        runId,
+        JSON.stringify({
+          datasetId: options.datasetId,
+          rubricId: options.rubricId,
+          mode: options.mode,
+          modelName,
+          totalRows,
+        }),
+      ],
+    },
+  ]);
+
+  return { runId, totalRows, modelName };
+}
+
+async function queryRunCounts(db: EvalDb, runId: number): Promise<{ passed_count: number; escalated_count: number }> {
+  const row = await db.get<{ passed_count: number; escalated_count: number }>(
+    `SELECT
+       COALESCE(SUM(CASE WHEN routing_status = 'auto_approved' OR human_verdict IN ('approved', 'edited') THEN 1 ELSE 0 END), 0) AS passed_count,
+       COALESCE(SUM(CASE WHEN routing_status = 'needs_review' OR human_verdict IS NOT NULL THEN 1 ELSE 0 END), 0) AS escalated_count
+     FROM eval_results
+     WHERE run_id = ?`,
+    [runId],
+  );
+  return row ?? { passed_count: 0, escalated_count: 0 };
+}
+
+export async function reconcileOrphanedRuns(
+  db: EvalDb,
+  options?: { minAgeMs?: number },
+): Promise<number[]> {
+  const minAgeMs = options?.minAgeMs ?? (db.dialect === 'd1' ? 5 * 60 * 1000 : 0);
+  const cutoffIso = minAgeMs > 0 ? new Date(Date.now() - minAgeMs).toISOString() : null;
+  const orphaned = cutoffIso
+    ? await db.all<{ id: number }>(
+        `SELECT id FROM eval_runs
+         WHERE status = 'running'
+           AND COALESCE(
+             (SELECT MAX(created_at) FROM eval_results WHERE run_id = eval_runs.id),
+             created_at
+           ) <= ?
+         ORDER BY id ASC`,
+        [cutoffIso],
       )
-      .run(options.datasetId, options.rubricId, options.mode, modelName, countRow.count);
-    const createdRunId = Number(info.lastInsertRowid);
-    db.prepare(
-      `INSERT INTO audit_events (run_id, result_id, row_id, actor_type, event_type, previous_status, new_status, payload_json)
-       VALUES (?, NULL, NULL, 'system', 'run_started', NULL, 'running', ?)`,
-    ).run(
-      createdRunId,
-      JSON.stringify({ datasetId: options.datasetId, rubricId: options.rubricId, mode: options.mode, modelName, totalRows: countRow.count }),
-    );
-    return createdRunId;
-  }).immediate();
+    : await db.all<{ id: number }>(`SELECT id FROM eval_runs WHERE status = 'running' ORDER BY id ASC`);
+  if (orphaned.length === 0) return [];
 
-  return { runId, totalRows: countRow.count, modelName };
-}
-
-function queryRunCounts(db: Database.Database, runId: number): { passed_count: number; escalated_count: number } {
-  return db
-    .prepare(
-      `SELECT
-         COALESCE(SUM(CASE WHEN routing_status = 'auto_approved' OR human_verdict IN ('approved', 'edited') THEN 1 ELSE 0 END), 0) AS passed_count,
-         COALESCE(SUM(CASE WHEN routing_status = 'needs_review' OR human_verdict IS NOT NULL THEN 1 ELSE 0 END), 0) AS escalated_count
-       FROM eval_results
-       WHERE run_id = ?`,
-    )
-    .get(runId) as { passed_count: number; escalated_count: number };
-}
-
-export function reconcileOrphanedRuns(db: Database.Database): number[] {
-  return db.transaction(() => {
-    const orphaned = db
-      .prepare(`SELECT id FROM eval_runs WHERE status = 'running' ORDER BY id ASC`)
-      .all() as Array<{ id: number }>;
-
-    if (orphaned.length === 0) return [];
-
-    const updateRun = db.prepare(
+  const reconciledIds: number[] = [];
+  for (const run of orphaned) {
+    const counts = await queryRunCounts(db, run.id);
+    const updateRes = await db.run(
       `UPDATE eval_runs
-       SET status = 'failed', passed_count = ?, escalated_count = ?, completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+       SET
+         status = 'failed',
+         passed_count = (SELECT COALESCE(SUM(CASE WHEN routing_status = 'auto_approved' OR human_verdict IN ('approved', 'edited') THEN 1 ELSE 0 END), 0) FROM eval_results WHERE run_id = ?),
+         escalated_count = (SELECT COALESCE(SUM(CASE WHEN routing_status = 'needs_review' OR human_verdict IS NOT NULL THEN 1 ELSE 0 END), 0) FROM eval_results WHERE run_id = ?),
+         completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
        WHERE id = ? AND status = 'running'`,
+      [run.id, run.id, run.id],
     );
-    const insertFailAudit = db.prepare(
-      `INSERT INTO audit_events (run_id, result_id, row_id, actor_type, event_type, previous_status, new_status, payload_json)
-       VALUES (?, NULL, NULL, 'system', 'run_failed', 'running', 'failed', ?)`,
-    );
-
-    const reconciledIds: number[] = [];
-    for (const run of orphaned) {
-      const counts = queryRunCounts(db, run.id);
-      const info = updateRun.run(counts.passed_count, counts.escalated_count, run.id);
-      if (info.changes > 0) {
-        insertFailAudit.run(
-          run.id,
-          JSON.stringify({
-            error: 'Run interrupted before completion (reconciled on startup)',
-            passedCount: counts.passed_count,
-            escalatedCount: counts.escalated_count,
-          }),
-        );
-        reconciledIds.push(run.id);
-      }
+    if (updateRes.changes > 0) {
+      await db.batch([
+        {
+          sql: `INSERT INTO audit_events (run_id, result_id, row_id, actor_type, event_type, previous_status, new_status, payload_json)
+                VALUES (?, NULL, NULL, 'system', 'run_failed', 'running', 'failed', ?)`,
+          params: [
+            run.id,
+            JSON.stringify({
+              error: 'Run interrupted before completion (reconciled on startup)',
+              passedCount: counts.passed_count,
+              escalatedCount: counts.escalated_count,
+            }),
+          ],
+        },
+      ]);
+      reconciledIds.push(run.id);
     }
-    return reconciledIds;
-  }).immediate();
+  }
+  return reconciledIds;
 }
 
 interface EvalRunRowResult {
@@ -164,7 +190,7 @@ interface DatasetRowRecord {
 const nowIso = () => new Date().toISOString();
 
 export async function executeEvalRun(
-  db: Database.Database,
+  db: EvalDb,
   options: ExecuteEvalRunOptions,
 ): Promise<EvalRunSummary> {
   const modelName = options.modelName ?? (options.mode === 'demo' ? 'demo-evaluator-v1' : 'gemini-2.5-flash');
@@ -172,22 +198,6 @@ export async function executeEvalRun(
     options.paceMs !== undefined && Number.isFinite(options.paceMs)
       ? Math.min(2000, Math.max(0, Math.trunc(options.paceMs)))
       : 0;
-  const insertAudit = db.prepare(
-    `INSERT INTO audit_events (run_id, result_id, row_id, actor_type, event_type, previous_status, new_status, payload_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
-  const insertResult = db.prepare(
-    `INSERT INTO eval_results (
-       run_id, row_id, deterministic_passed, deterministic_failures_json,
-       criterion_scores_json, total_score, confidence, judge_rationale,
-       judge_raw_valid, routing_status, human_verdict, human_rationale, reviewed_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)`,
-  );
-  const promoteGold = db.prepare(
-    `UPDATE dataset_rows
-     SET is_gold = 1, gold_answer = COALESCE(gold_answer, ?), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-     WHERE id = ? AND (is_gold = 0 OR gold_answer IS NULL)`,
-  );
 
   const emit = (event: PipelineStageEvent): void => {
     try {
@@ -199,27 +209,31 @@ export async function executeEvalRun(
 
   let runId: number;
   if (options.existingRunId !== undefined) {
-    const existing = db
-      .prepare(`SELECT id, status FROM eval_runs WHERE id = ?`)
-      .get(options.existingRunId) as { id: number; status: 'running' | 'completed' | 'failed' } | undefined;
+    const existing = await db.get<{ id: number; status: 'running' | 'completed' | 'failed' }>(
+      `SELECT id, status FROM eval_runs WHERE id = ?`,
+      [options.existingRunId],
+    );
     if (!existing) throw new Error(`Eval run ${options.existingRunId} not found`);
     if (existing.status !== 'running') {
       throw new Error(`Eval run ${options.existingRunId} cannot be executed because its status is "${existing.status}"`);
     }
-    const existingResultCount = db
-      .prepare(`SELECT COUNT(*) AS count FROM eval_results WHERE run_id = ?`)
-      .get(options.existingRunId) as { count: number };
-    if (existingResultCount.count > 0) {
-      throw new Error(`Eval run ${options.existingRunId} already has ${existingResultCount.count} recorded results`);
+    const existingResultCount = await db.get<{ count: number }>(
+      `SELECT COUNT(*) AS count FROM eval_results WHERE run_id = ?`,
+      [options.existingRunId],
+    );
+    const count = existingResultCount?.count ?? 0;
+    if (count > 0) {
+      throw new Error(`Eval run ${options.existingRunId} already has ${count} recorded results`);
     }
     runId = existing.id;
   } else {
-    runId = createPendingEvalRun(db, {
+    const pending = await createPendingEvalRun(db, {
       datasetId: options.datasetId,
       rubricId: options.rubricId,
       mode: options.mode,
       modelName,
-    }).runId;
+    });
+    runId = pending.runId;
   }
 
   const emitRow = (
@@ -235,19 +249,18 @@ export async function executeEvalRun(
   let needsReviewCount = 0;
 
   try {
-    const dataset = db.prepare(`SELECT id FROM datasets WHERE id = ?`).get(options.datasetId) as { id: number } | undefined;
+    const dataset = await db.get<{ id: number }>(`SELECT id FROM datasets WHERE id = ?`, [options.datasetId]);
     if (!dataset) throw new Error(`Dataset ${options.datasetId} not found`);
 
-    const rawRubric = db.prepare(`SELECT * FROM rubrics WHERE id = ?`).get(options.rubricId);
+    const rawRubric = await db.get(`SELECT * FROM rubrics WHERE id = ?`, [options.rubricId]);
     if (!rawRubric) throw new Error(`Rubric ${options.rubricId} not found`);
     const rubric = parseRubricRow(rawRubric);
 
-    const rowRecords = db
-      .prepare(
-        `SELECT id, external_row_id, input_text, context_text, model_output, reference_answer, metadata_json
-         FROM dataset_rows WHERE dataset_id = ? ORDER BY id ASC`,
-      )
-      .all(options.datasetId) as DatasetRowRecord[];
+    const rowRecords = await db.all<DatasetRowRecord>(
+      `SELECT id, external_row_id, input_text, context_text, model_output, reference_answer, metadata_json
+       FROM dataset_rows WHERE dataset_id = ? ORDER BY id ASC`,
+      [options.datasetId],
+    );
     if (rowRecords.length === 0) throw new Error(`Dataset ${options.datasetId} has no rows to evaluate`);
 
     emit({
@@ -260,6 +273,7 @@ export async function executeEvalRun(
       totalRows: rowRecords.length,
       timestamp: nowIso(),
     });
+
     for (const rec of rowRecords) {
       const rowInput: EvalRowInput = {
         id: rec.id,
@@ -312,20 +326,63 @@ export async function executeEvalRun(
         detail: decision.reason,
       });
 
-      const resultId = db.transaction(() => {
-        const res = insertResult.run(
-          runId, rowInput.id, det.passed ? 1 : 0, JSON.stringify(det.failures),
-          JSON.stringify(criterionScores), totalScore, confidence, judgeRationale,
-          judgeRawValid ? 1 : 0, decision.routingStatus,
-        );
-        const createdResultId = Number(res.lastInsertRowid);
-        if (decision.routingStatus === 'auto_approved') promoteGold.run(rowInput.modelOutput, rowInput.id);
-        insertAudit.run(
-          runId, createdResultId, rowInput.id, 'judge', 'row_evaluated', null, decision.routingStatus,
-          JSON.stringify({ externalRowId: rowInput.externalRowId, deterministicPassed: det.passed, judgeRawValid, totalScore, confidence, reason: decision.reason }),
-        );
-        return createdResultId;
-      })();
+      const rowBatch: BatchStatement[] = [
+        {
+          sql: `INSERT INTO eval_results (
+                  run_id, row_id, deterministic_passed, deterministic_failures_json,
+                  criterion_scores_json, total_score, confidence, judge_rationale,
+                  judge_raw_valid, routing_status, human_verdict, human_rationale, reviewed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)`,
+          params: [
+            runId,
+            rowInput.id,
+            det.passed ? 1 : 0,
+            JSON.stringify(det.failures),
+            JSON.stringify(criterionScores),
+            totalScore,
+            confidence,
+            judgeRationale,
+            judgeRawValid ? 1 : 0,
+            decision.routingStatus,
+          ],
+        },
+      ];
+
+      if (decision.routingStatus === 'auto_approved') {
+        rowBatch.push({
+          sql: `UPDATE dataset_rows
+                SET is_gold = 1, gold_answer = COALESCE(gold_answer, ?), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                WHERE id = ? AND (is_gold = 0 OR gold_answer IS NULL)`,
+          params: [rowInput.modelOutput, rowInput.id],
+        });
+      }
+
+      rowBatch.push({
+        sql: `INSERT INTO audit_events (run_id, result_id, row_id, actor_type, event_type, previous_status, new_status, payload_json)
+              VALUES (?, (SELECT id FROM eval_results WHERE run_id = ? AND row_id = ?), ?, 'judge', 'row_evaluated', NULL, ?, ?)`,
+        params: [
+          runId,
+          runId,
+          rowInput.id,
+          rowInput.id,
+          decision.routingStatus,
+          JSON.stringify({
+            externalRowId: rowInput.externalRowId,
+            deterministicPassed: det.passed,
+            judgeRawValid,
+            totalScore,
+            confidence,
+            reason: decision.reason,
+          }),
+        ],
+      });
+
+      await db.batch(rowBatch);
+      const insertedResult = await db.get<{ id: number }>(
+        `SELECT id FROM eval_results WHERE run_id = ? AND row_id = ?`,
+        [runId, rowInput.id],
+      );
+      const resultId = insertedResult?.id ?? 0;
 
       emitRow(rowInput, 'audit', 'completed', { routingStatus: decision.routingStatus });
       if (paceMs > 0) {
@@ -351,46 +408,83 @@ export async function executeEvalRun(
       });
     }
 
-    const { passed_count: passedCount, escalated_count: escalatedCount } = db.transaction(() => {
-      const counts = queryRunCounts(db, runId);
-      db.prepare(`UPDATE eval_runs SET status = 'completed', passed_count = ?, escalated_count = ?, completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?`)
-        .run(counts.passed_count, counts.escalated_count, runId);
-      insertAudit.run(
-        runId,
-        null,
-        null,
-        'system',
-        'run_completed',
-        'running',
-        'completed',
-        JSON.stringify({ totalRows: rowRecords.length, passedCount: counts.passed_count, escalatedCount: counts.escalated_count, autoRejectedCount }),
-      );
-      return counts;
-    }).immediate();
+    const counts = await queryRunCounts(db, runId);
+    await db.batch([
+      {
+        sql: `UPDATE eval_runs
+              SET
+                status = 'completed',
+                passed_count = (SELECT COALESCE(SUM(CASE WHEN routing_status = 'auto_approved' OR human_verdict IN ('approved', 'edited') THEN 1 ELSE 0 END), 0) FROM eval_results WHERE run_id = ?),
+                escalated_count = (SELECT COALESCE(SUM(CASE WHEN routing_status = 'needs_review' OR human_verdict IS NOT NULL THEN 1 ELSE 0 END), 0) FROM eval_results WHERE run_id = ?),
+                completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+              WHERE id = ?`,
+        params: [runId, runId, runId],
+      },
+      {
+        sql: `INSERT INTO audit_events (run_id, result_id, row_id, actor_type, event_type, previous_status, new_status, payload_json)
+              VALUES (?, NULL, NULL, 'system', 'run_completed', 'running', 'completed', ?)`,
+        params: [
+          runId,
+          JSON.stringify({
+            totalRows: rowRecords.length,
+            passedCount: counts.passed_count,
+            escalatedCount: counts.escalated_count,
+            autoRejectedCount,
+          }),
+        ],
+      },
+    ]);
 
-    emit({ type: 'run_completed', runId, totalRows: rowRecords.length, passedCount, escalatedCount, timestamp: nowIso() });
+    emit({
+      type: 'run_completed',
+      runId,
+      totalRows: rowRecords.length,
+      passedCount: counts.passed_count,
+      escalatedCount: counts.escalated_count,
+      timestamp: nowIso(),
+    });
 
     return {
-      runId, datasetId: options.datasetId, rubricId: options.rubricId, mode: options.mode, modelName,
-      status: 'completed', totalRows: rowRecords.length, passedCount, escalatedCount,
-      autoApprovedCount, autoRejectedCount, needsReviewCount, results,
+      runId,
+      datasetId: options.datasetId,
+      rubricId: options.rubricId,
+      mode: options.mode,
+      modelName,
+      status: 'completed',
+      totalRows: rowRecords.length,
+      passedCount: counts.passed_count,
+      escalatedCount: counts.escalated_count,
+      autoApprovedCount,
+      autoRejectedCount,
+      needsReviewCount,
+      results,
     };
   } catch (err) {
-    db.transaction(() => {
-      const counts = queryRunCounts(db, runId);
-      db.prepare(`UPDATE eval_runs SET status = 'failed', passed_count = ?, escalated_count = ?, completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?`)
-        .run(counts.passed_count, counts.escalated_count, runId);
-      insertAudit.run(
-        runId,
-        null,
-        null,
-        'system',
-        'run_failed',
-        'running',
-        'failed',
-        JSON.stringify({ error: err instanceof Error ? err.message : 'Run failed', passedCount: counts.passed_count, escalatedCount: counts.escalated_count }),
-      );
-    }).immediate();
+    const counts = await queryRunCounts(db, runId).catch(() => ({ passed_count: 0, escalated_count: 0 }));
+    await db.batch([
+      {
+        sql: `UPDATE eval_runs
+              SET
+                status = 'failed',
+                passed_count = (SELECT COALESCE(SUM(CASE WHEN routing_status = 'auto_approved' OR human_verdict IN ('approved', 'edited') THEN 1 ELSE 0 END), 0) FROM eval_results WHERE run_id = ?),
+                escalated_count = (SELECT COALESCE(SUM(CASE WHEN routing_status = 'needs_review' OR human_verdict IS NOT NULL THEN 1 ELSE 0 END), 0) FROM eval_results WHERE run_id = ?),
+                completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+              WHERE id = ?`,
+        params: [runId, runId, runId],
+      },
+      {
+        sql: `INSERT INTO audit_events (run_id, result_id, row_id, actor_type, event_type, previous_status, new_status, payload_json)
+              VALUES (?, NULL, NULL, 'system', 'run_failed', 'running', 'failed', ?)`,
+        params: [
+          runId,
+          JSON.stringify({
+            error: err instanceof Error ? err.message : 'Run failed',
+            passedCount: counts.passed_count,
+            escalatedCount: counts.escalated_count,
+          }),
+        ],
+      },
+    ]).catch(() => {});
     throw err;
   }
 }

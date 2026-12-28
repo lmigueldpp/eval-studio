@@ -11,7 +11,8 @@ export async function GET(
   try {
     const { runId: rawRunId } = await context.params;
     const runId = parsePositiveIntParam(rawRunId, 'runId');
-    return jsonOk(getRunDetail(getDb(), runId));
+    const db = await getDb();
+    return jsonOk(await getRunDetail(db, runId));
   } catch (err) {
     return handleRouteError(err);
   }

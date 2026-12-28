@@ -16,7 +16,8 @@ const StartRunSchema = z.object({
 
 export async function GET() {
   try {
-    return jsonOk({ runs: listRuns(getDb()) });
+    const db = await getDb();
+    return jsonOk({ runs: await listRuns(db) });
   } catch (err) {
     return handleRouteError(err);
   }
@@ -26,7 +27,8 @@ export async function POST(request: Request) {
   try {
     const body = await parseJsonBody(request);
     const parsed = StartRunSchema.parse(body);
-    const run = startEvalRunAsync(getDb(), parsed);
+    const db = await getDb();
+    const run = await startEvalRunAsync(db, parsed);
     return jsonOk({ run }, 202);
   } catch (err) {
     return handleRouteError(err);

@@ -7,7 +7,8 @@ export const dynamic = 'force-dynamic';
 export async function POST(request: Request) {
   try {
     const body = await parseJsonBody(request);
-    return jsonOk(submitHumanReview(getDb(), body));
+    const db = await getDb();
+    return jsonOk(await submitHumanReview(db, body));
   } catch (err) {
     return handleRouteError(err);
   }

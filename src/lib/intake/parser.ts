@@ -300,7 +300,7 @@ function parseJsonlDataset(rawContent: string): IntakeParseResult {
 }
 
 export function parseDatasetInput(rawContent: string, format: 'csv' | 'jsonl'): IntakeParseResult {
-  if (Buffer.byteLength(rawContent, 'utf8') > MAX_DATASET_BYTES) {
+  if (new TextEncoder().encode(rawContent).byteLength > MAX_DATASET_BYTES) {
     return {
       ok: false,
       format,

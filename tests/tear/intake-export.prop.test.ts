@@ -1,7 +1,7 @@
 import { describe, expect } from 'vitest';
 import { gen, property } from '@anomaly/tear/pbt';
 import { propTest } from '@anomaly/tear/pbt/vitest';
-import { createDbClient } from '@/lib/db/client';
+import { createMemoryDb } from '@/lib/db/client';
 import { parseDatasetInput } from '@/lib/intake/parser';
 import { exportGoldDataset } from '@/lib/studio/exports';
 
@@ -176,31 +176,32 @@ describe('intake parser and gold export invariants (PBT)', () => {
         }),
         { minLength: 1, maxLength: 3 },
       ),
-      (rows, cx) => {
+      async (rows, cx) => {
         cx.collect(rows.some((r) => r.referenceAnswer === null) ? 'has-null-ref' : 'all-with-ref');
-        const db = createDbClient(':memory:');
+        const db = await createMemoryDb();
         try {
-          const dsRes = db
-            .prepare(`INSERT INTO datasets (name, description, source_type, row_count) VALUES ('pbt', '', 'jsonl', ?)`)
-            .run(rows.length);
-          const datasetId = Number(dsRes.lastInsertRowid);
-          const insertRow = db.prepare(
-            `INSERT INTO dataset_rows (dataset_id, external_row_id, input_text, context_text, model_output, reference_answer, metadata_json, is_gold, gold_answer)
-             VALUES (?, ?, ?, ?, ?, ?, NULL, 1, ?)`,
+          const dsRes = await db.get<{ id: number }>(
+            `INSERT INTO datasets (name, description, source_type, row_count) VALUES ('pbt', '', 'jsonl', ?) RETURNING id`,
+            [rows.length],
           );
-          rows.forEach((r, idx) => {
-            insertRow.run(
-              datasetId,
-              `GOLD-${idx}-${r.idNum}`,
-              r.input,
-              r.context,
-              r.output,
-              r.referenceAnswer,
-              r.goldAnswer,
-            );
-          });
+          const datasetId = dsRes!.id;
+          await db.batch(
+            rows.map((r, idx) => ({
+              sql: `INSERT INTO dataset_rows (dataset_id, external_row_id, input_text, context_text, model_output, reference_answer, metadata_json, is_gold, gold_answer)
+                    VALUES (?, ?, ?, ?, ?, ?, NULL, 1, ?)`,
+              params: [
+                datasetId,
+                `GOLD-${idx}-${r.idNum}`,
+                r.input,
+                r.context,
+                r.output,
+                r.referenceAnswer,
+                r.goldAnswer,
+              ],
+            })),
+          );
 
-          const exportedJsonl = exportGoldDataset(db, { format: 'jsonl', datasetId });
+          const exportedJsonl = await exportGoldDataset(db, { format: 'jsonl', datasetId });
           const reparsed = parseDatasetInput(exportedJsonl, 'jsonl');
 
           expect(reparsed.ok).toBe(true);
@@ -208,7 +209,7 @@ describe('intake parser and gold export invariants (PBT)', () => {
             expect(reparsed.rows).toHaveLength(rows.length);
           }
         } finally {
-          db.close();
+          await db.close?.();
         }
       },
     ).example([[{ idNum: 1, input: 'hello', context: 'hello', output: 'hello', goldAnswer: null, referenceAnswer: null }]]),
@@ -220,29 +221,30 @@ describe('intake parser and gold export invariants (PBT)', () => {
       formulaPrefixGen,
       gen.constantFrom('1+1', 'HYPERLINK("http://x")', 'SUM(A1:A2)', 'cmd'),
       gen.constantFrom('input_text', 'context_text', 'gold_answer', 'reference_answer'),
-      (prefix, payload, targetField, cx) => {
+      async (prefix, payload, targetField, cx) => {
         cx.collect(prefix === '\t' ? 'tab' : prefix === '\r' ? 'cr' : prefix);
         const formulaValue = `${prefix}${payload}`;
-        const db = createDbClient(':memory:');
+        const db = await createMemoryDb();
         try {
-          const dsRes = db
-            .prepare(`INSERT INTO datasets (name, description, source_type, row_count) VALUES ('pbt-csv', '', 'csv', 1)`)
-            .run();
-          const datasetId = Number(dsRes.lastInsertRowid);
-          db.prepare(
+          const dsRes = await db.get<{ id: number }>(
+            `INSERT INTO datasets (name, description, source_type, row_count) VALUES ('pbt-csv', '', 'csv', 1) RETURNING id`,
+          );
+          const datasetId = dsRes!.id;
+          await db.run(
             `INSERT INTO dataset_rows (dataset_id, external_row_id, input_text, context_text, model_output, reference_answer, metadata_json, is_gold, gold_answer)
              VALUES (?, ?, ?, ?, ?, ?, NULL, 1, ?)`,
-          ).run(
-            datasetId,
-            'CSV-1',
-            targetField === 'input_text' ? formulaValue : 'Safe input',
-            targetField === 'context_text' ? formulaValue : 'Safe context',
-            'Safe output',
-            targetField === 'reference_answer' ? formulaValue : 'Safe ref',
-            targetField === 'gold_answer' ? formulaValue : 'Safe gold',
+            [
+              datasetId,
+              'CSV-1',
+              targetField === 'input_text' ? formulaValue : 'Safe input',
+              targetField === 'context_text' ? formulaValue : 'Safe context',
+              'Safe output',
+              targetField === 'reference_answer' ? formulaValue : 'Safe ref',
+              targetField === 'gold_answer' ? formulaValue : 'Safe gold',
+            ],
           );
 
-          const csv = exportGoldDataset(db, { format: 'csv', datasetId });
+          const csv = await exportGoldDataset(db, { format: 'csv', datasetId });
           const parsedRows = parseCsvRowsSimple(csv);
           expect(parsedRows.length).toBeGreaterThanOrEqual(2);
 
@@ -251,7 +253,7 @@ describe('intake parser and gold export invariants (PBT)', () => {
             expect(/^[=+\-@\t\r]/.test(cell)).toBe(false);
           }
         } finally {
-          db.close();
+          await db.close?.();
         }
       },
     ).example(['=', '1+1', 'input_text']),

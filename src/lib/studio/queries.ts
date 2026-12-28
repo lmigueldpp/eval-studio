@@ -1,5 +1,5 @@
-import type Database from 'better-sqlite3';
 import { z } from 'zod';
+import type { EvalDb } from '@/lib/db/adapter';
 import { compareRuns, computeRunMetrics, type EvalResultMetricInput } from '@/lib/eval/metrics';
 import {
   DeterministicRulesConfigSchema,
@@ -115,49 +115,64 @@ const mapRunRow = (row: RawRunJoinRow) => ({
   createdAt: row.created_at, completedAt: row.completed_at,
 });
 
-export function listDatasets(db: Database.Database) {
-  const rows = db.prepare(
+export async function listDatasets(db: EvalDb) {
+  const rows = await db.all<DatasetListRow>(
     `SELECT d.id, d.name, d.description, d.source_type, d.created_at, COUNT(dr.id) AS row_count,
        COALESCE(SUM(CASE WHEN dr.is_gold = 1 THEN 1 ELSE 0 END), 0) AS gold_count
      FROM datasets d LEFT JOIN dataset_rows dr ON dr.dataset_id = d.id
      GROUP BY d.id ORDER BY d.id DESC`,
-  ).all() as DatasetListRow[];
+  );
   return rows.map((r) => ({
     id: r.id, name: r.name, description: r.description, sourceType: r.source_type,
     rowCount: r.row_count, goldCount: r.gold_count, createdAt: r.created_at,
   }));
 }
 
-export function createDatasetFromUpload(db: Database.Database, input: unknown) {
+export async function createDatasetFromUpload(db: EvalDb, input: unknown) {
   const parsedBody = DatasetUploadSchema.safeParse(input);
   if (!parsedBody.success) throw new StudioHttpError(400, 'Invalid dataset upload payload', parsedBody.error.issues);
 
   const { name, description, format, content } = parsedBody.data;
-  if (Buffer.byteLength(content, 'utf8') > MAX_DATASET_BYTES) {
+  if (new TextEncoder().encode(content).byteLength > MAX_DATASET_BYTES) {
     throw new StudioHttpError(413, 'Dataset content exceeds the 25 MB upload limit');
   }
   const parseResult = parseDatasetInput(content, format);
   if (!parseResult.ok) throw new StudioHttpError(400, 'Dataset validation failed', parseResult.errors);
 
-  const created = db.transaction(() => {
-    const datasetRes = db.prepare(`INSERT INTO datasets (name, description, source_type, row_count) VALUES (?, ?, ?, ?)`).run(name, description, format, parseResult.rows.length);
-    const datasetId = Number(datasetRes.lastInsertRowid);
-    const insertRow = db.prepare(
-      `INSERT INTO dataset_rows (dataset_id, external_row_id, input_text, context_text, model_output, reference_answer, metadata_json, is_gold, gold_answer)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL)`,
-    );
-    for (const row of parseResult.rows) {
-      insertRow.run(datasetId, row.external_row_id, row.input_text, row.context_text, row.model_output, row.reference_answer ?? null, row.metadata ? JSON.stringify(row.metadata) : null);
-    }
-    db.prepare(
-      `INSERT INTO audit_events (run_id, result_id, row_id, actor_type, event_type, previous_status, new_status, payload_json)
-       VALUES (NULL, NULL, NULL, 'system', 'dataset_uploaded', NULL, 'ready', ?)`,
-    ).run(JSON.stringify({ datasetId, name, format, rowCount: parseResult.rows.length }));
+  const created = await db.get<{
+    id: number; name: string; description: string; source_type: 'csv' | 'jsonl'; row_count: number; created_at: string;
+  }>(
+    `INSERT INTO datasets (name, description, source_type, row_count) VALUES (?, ?, ?, ?)
+     RETURNING id, name, description, source_type, row_count, created_at`,
+    [name, description, format, parseResult.rows.length],
+  );
+  if (!created) throw new Error('Failed to insert dataset record');
 
-    return db.prepare(`SELECT id, name, description, source_type, row_count, created_at FROM datasets WHERE id = ?`).get(datasetId) as {
-      id: number; name: string; description: string; source_type: 'csv' | 'jsonl'; row_count: number; created_at: string;
-    };
-  })();
+  try {
+    await db.batch([
+      ...parseResult.rows.map((row) => ({
+        sql: `INSERT INTO dataset_rows (dataset_id, external_row_id, input_text, context_text, model_output, reference_answer, metadata_json, is_gold, gold_answer)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL)`,
+        params: [
+          created.id,
+          row.external_row_id,
+          row.input_text,
+          row.context_text,
+          row.model_output,
+          row.reference_answer ?? null,
+          row.metadata ? JSON.stringify(row.metadata) : null,
+        ],
+      })),
+      {
+        sql: `INSERT INTO audit_events (run_id, result_id, row_id, actor_type, event_type, previous_status, new_status, payload_json)
+              VALUES (NULL, NULL, NULL, 'system', 'dataset_uploaded', NULL, 'ready', ?)`,
+        params: [JSON.stringify({ datasetId: created.id, name, format, rowCount: parseResult.rows.length })],
+      },
+    ]);
+  } catch (err) {
+    await db.run(`DELETE FROM datasets WHERE id = ?`, [created.id]).catch(() => {});
+    throw err;
+  }
 
   return {
     id: created.id, name: created.name, description: created.description,
@@ -165,43 +180,58 @@ export function createDatasetFromUpload(db: Database.Database, input: unknown) {
   };
 }
 
-export function listRubrics(db: Database.Database): RubricRecord[] {
-  const rows = db.prepare(`SELECT * FROM rubrics ORDER BY id DESC`).all() as Array<Record<string, unknown> & { created_at: string }>;
+export async function listRubrics(db: EvalDb): Promise<RubricRecord[]> {
+  const rows = await db.all<Record<string, unknown> & { created_at: string }>(`SELECT * FROM rubrics ORDER BY id DESC`);
   return rows.map((row) => ({ ...parseRubricRow(row), createdAt: row.created_at }));
 }
 
-export function createRubricVersion(db: Database.Database, input: unknown): RubricRecord {
+export async function createRubricVersion(db: EvalDb, input: unknown): Promise<RubricRecord> {
   const parsed = RubricCreateSchema.safeParse(input);
   if (!parsed.success) throw new StudioHttpError(400, 'Invalid rubric configuration', parsed.error.issues);
   const data = parsed.data;
 
-  const createdRow = db.transaction(() => {
-    const { next_version: nextVersion } = db.prepare(`SELECT COALESCE(MAX(version), 0) + 1 AS next_version FROM rubrics WHERE name = ?`).get(data.name) as { next_version: number };
-    const insertRes = db.prepare(
-      `INSERT INTO rubrics (name, version, criteria_json, pass_threshold, confidence_threshold, deterministic_rules_json, auto_reject_high_confidence)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).run(data.name, nextVersion, JSON.stringify(data.criteria), data.passThreshold, data.confidenceThreshold, JSON.stringify(data.deterministicRules), data.autoRejectHighConfidence ? 1 : 0);
-    const rubricId = Number(insertRes.lastInsertRowid);
+  const createdRow = await db.get<Record<string, unknown> & { id: number; version: number; created_at: string }>(
+    `INSERT INTO rubrics (name, version, criteria_json, pass_threshold, confidence_threshold, deterministic_rules_json, auto_reject_high_confidence)
+     VALUES (?, (SELECT COALESCE(MAX(version), 0) + 1 FROM rubrics WHERE name = ?), ?, ?, ?, ?, ?)
+     RETURNING *`,
+    [
+      data.name,
+      data.name,
+      JSON.stringify(data.criteria),
+      data.passThreshold,
+      data.confidenceThreshold,
+      JSON.stringify(data.deterministicRules),
+      data.autoRejectHighConfidence ? 1 : 0,
+    ],
+  );
+  if (!createdRow) throw new Error('Failed to create rubric version');
 
-    db.prepare(
-      `INSERT INTO audit_events (run_id, result_id, row_id, actor_type, event_type, previous_status, new_status, payload_json)
-       VALUES (NULL, NULL, NULL, 'system', 'rubric_created', NULL, 'active', ?)`,
-    ).run(JSON.stringify({ rubricId, name: data.name, version: nextVersion, passThreshold: data.passThreshold, confidenceThreshold: data.confidenceThreshold, autoRejectHighConfidence: data.autoRejectHighConfidence }));
-
-    return db.prepare(`SELECT * FROM rubrics WHERE id = ?`).get(rubricId) as Record<string, unknown> & { created_at: string };
-  }).immediate();
+  await db.run(
+    `INSERT INTO audit_events (run_id, result_id, row_id, actor_type, event_type, previous_status, new_status, payload_json)
+     VALUES (NULL, NULL, NULL, 'system', 'rubric_created', NULL, 'active', ?)`,
+    [
+      JSON.stringify({
+        rubricId: createdRow.id,
+        name: data.name,
+        version: createdRow.version,
+        passThreshold: data.passThreshold,
+        confidenceThreshold: data.confidenceThreshold,
+        autoRejectHighConfidence: data.autoRejectHighConfidence,
+      }),
+    ],
+  );
 
   return { ...parseRubricRow(createdRow), createdAt: createdRow.created_at };
 }
 
-export function listRuns(db: Database.Database) {
-  const runs = db.prepare(`${RUN_JOIN_SELECT} ORDER BY er.id DESC`).all() as RawRunJoinRow[];
-  const resultRows = db.prepare(
-    `SELECT run_id, row_id, deterministic_passed, judge_raw_valid, total_score, confidence, routing_status, human_verdict FROM eval_results ORDER BY id ASC`,
-  ).all() as Array<{
+export async function listRuns(db: EvalDb) {
+  const runs = await db.all<RawRunJoinRow>(`${RUN_JOIN_SELECT} ORDER BY er.id DESC`);
+  const resultRows = await db.all<{
     run_id: number; row_id: number; deterministic_passed: number; judge_raw_valid: number;
     total_score: number; confidence: number; routing_status: RoutingStatus; human_verdict: HumanVerdict;
-  }>;
+  }>(
+    `SELECT run_id, row_id, deterministic_passed, judge_raw_valid, total_score, confidence, routing_status, human_verdict FROM eval_results ORDER BY id ASC`,
+  );
 
   const byRunId = new Map<number, EvalResultMetricInput[]>();
   for (const r of resultRows) {
@@ -215,21 +245,22 @@ export function listRuns(db: Database.Database) {
   return runs.map((run) => ({ ...mapRunRow(run), metrics: computeRunMetrics(byRunId.get(run.id) ?? [], run.pass_threshold) }));
 }
 
-export function getRunDetail(db: Database.Database, runId: number) {
-  const runRow = db.prepare(`${RUN_JOIN_SELECT} WHERE er.id = ?`).get(runId) as RawRunJoinRow | undefined;
+export async function getRunDetail(db: EvalDb, runId: number) {
+  const runRow = await db.get<RawRunJoinRow>(`${RUN_JOIN_SELECT} WHERE er.id = ?`, [runId]);
   if (!runRow) throw new StudioHttpError(404, `Eval run ${runId} not found`);
 
-  const rawRubric = db.prepare(`SELECT * FROM rubrics WHERE id = ?`).get(runRow.rubric_id) as (Record<string, unknown> & { created_at: string }) | undefined;
+  const rawRubric = await db.get<Record<string, unknown> & { created_at: string }>(`SELECT * FROM rubrics WHERE id = ?`, [runRow.rubric_id]);
   if (!rawRubric) throw new StudioHttpError(404, `Rubric ${runRow.rubric_id} not found`);
   const rubric: RubricRecord = { ...parseRubricRow(rawRubric), createdAt: rawRubric.created_at };
 
-  const rawResults = db.prepare(
+  const rawResults = await db.all<RawResultJoinRow>(
     `SELECT res.id, res.run_id, res.row_id, dr.external_row_id, dr.input_text, dr.context_text, dr.model_output,
        dr.reference_answer, dr.is_gold, dr.gold_answer, res.deterministic_passed, res.deterministic_failures_json,
        res.criterion_scores_json, res.total_score, res.confidence, res.judge_rationale, res.judge_raw_valid,
        res.routing_status, res.human_verdict, res.human_rationale, res.reviewed_at, res.created_at
      FROM eval_results res JOIN dataset_rows dr ON dr.id = res.row_id WHERE res.run_id = ? ORDER BY res.id ASC`,
-  ).all(runId) as RawResultJoinRow[];
+    [runId],
+  );
 
   const results: RunResultDetail[] = rawResults.map((r) => ({
     id: r.id, runId: r.run_id, rowId: r.row_id, externalRowId: r.external_row_id,
@@ -246,9 +277,11 @@ export function getRunDetail(db: Database.Database, runId: number) {
   return { run: mapRunRow(runRow), rubric, metrics: computeRunMetrics(results, rubric.passThreshold), results };
 }
 
-export function getRunComparison(db: Database.Database, baselineRunId: number, candidateRunId: number) {
-  const baseline = getRunDetail(db, baselineRunId);
-  const candidate = getRunDetail(db, candidateRunId);
+export async function getRunComparison(db: EvalDb, baselineRunId: number, candidateRunId: number) {
+  const [baseline, candidate] = await Promise.all([
+    getRunDetail(db, baselineRunId),
+    getRunDetail(db, candidateRunId),
+  ]);
   if (baseline.run.datasetId !== candidate.run.datasetId) {
     throw new StudioHttpError(
       400,
@@ -284,28 +317,30 @@ function buildAuditWhereClause(filters: Omit<AuditEventFilters, 'limit'>) {
   return { whereSql, params };
 }
 
-export function countAuditEvents(
-  db: Database.Database,
+export async function countAuditEvents(
+  db: EvalDb,
   filters: Omit<AuditEventFilters, 'limit'> = {},
-): number {
+): Promise<number> {
   const { whereSql, params } = buildAuditWhereClause(filters);
-  const row = db.prepare(
+  const row = await db.get<{ total: number }>(
     `SELECT COUNT(*) AS total FROM audit_events ae LEFT JOIN dataset_rows dr ON dr.id = ae.row_id ${whereSql}`,
-  ).get(...params) as { total: number };
-  return row.total;
+    params,
+  );
+  return row?.total ?? 0;
 }
 
-export function listAuditEvents(
-  db: Database.Database,
+export async function listAuditEvents(
+  db: EvalDb,
   filters: AuditEventFilters = {},
 ) {
   const { whereSql, params } = buildAuditWhereClause(filters);
   params.push(Math.min(500, Math.max(1, Math.trunc(filters.limit ?? 200))));
-  const rows = db.prepare(
+  const rows = await db.all<RawAuditRow>(
     `SELECT ae.id, ae.run_id, ae.result_id, ae.row_id, dr.external_row_id, ae.actor_type, ae.event_type,
        ae.previous_status, ae.new_status, ae.payload_json, ae.created_at
      FROM audit_events ae LEFT JOIN dataset_rows dr ON dr.id = ae.row_id ${whereSql} ORDER BY ae.id DESC LIMIT ?`,
-  ).all(...params) as RawAuditRow[];
+    params,
+  );
 
   return rows.map((r) => ({
     id: r.id, runId: r.run_id, resultId: r.result_id, rowId: r.row_id, externalRowId: r.external_row_id,
